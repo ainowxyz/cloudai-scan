@@ -173,7 +173,7 @@ export function expressionMatches(expression: string, op: Operation): boolean | 
 
 const noWorkers = () => notReadable("Workers could not be read with this API token.");
 const noZones = () => notReadable("Zones could not be read with this API token.");
-const LABEL_SOURCE = "GET /zones/{zone_id}/api_gateway/labels/managed/cf-llm?with_mapped_resource_counts=true: result.mapped_resources.operations";
+const LABEL_SOURCE = "GET /zones/{zone_id}/api_gateway/labels/managed/cf-llm?with_mapped_resource_counts=true: result.mapped_resources.operations (or operation)";
 const labelsUnread = (zones: ZoneFact[]) => zones.filter((z) => z.llmOperationCount === undefined).length;
 const labelsUnreadOn = (zones: ZoneFact[]) => {
   const unread = labelsUnread(zones);

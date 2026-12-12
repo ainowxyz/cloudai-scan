@@ -2,11 +2,12 @@
 
 ## Unreleased
 
-Rule outcomes change for WRK-003 and WRK-004.
+Rule outcomes change for WRK-003, WRK-004, ZONE-001 and ZONE-002.
 
 - Cloudflare account: when a zone's Workers routes, the zone list or the Workers custom domains could not be read, Workers are marked `hostnamesReadable: false`. Until now the missing hostnames were read as none.
 - WRK-003 is Not readable, not Fail, when a Worker seems to be reachable only on workers.dev but some routes or custom domains could not be read.
 - WRK-004 is Not readable, not Pass, when the hostnames that were read are covered but others, or the workers.dev setting, could not be read. A Worker with a known hostname that is not covered is still Needs review.
+- ZONE-001 and ZONE-002: the count of endpoints Cloudflare labelled `cf-llm` is also read when it is sent as `mapped_resources.operation`. Cloudflare's reference shows `operations`, but a live account was sent `operation` on 2026-12-12, so both rules were Not readable on every zone. A response with neither is still Not readable.
 - Connectors: OpenAI admin keys can be created with Permissions set to “Read only”, so the OpenAI guide no longer says they cannot be limited to read-only. `credentialGuide.readOnlyOption` names that option. `readOnlyByProvider` stays false for OpenAI, because a key created with “All” still has write access and the two cannot be told apart from here. Seen in OpenAI's “Create new admin key” dialog on 2026-12-12; a key created that way answered every request of a check.
 - Connectors: a failed `verify` now says why in `reason`. `refused` means the same input will not work: the provider answered that the credential will not do, or the Cloudflare account ID is missing. `unavailable` means it gave no usable answer (a timeout, a network error, 408, 425, 429 or 5xx), and its message no longer reads like a problem with the credential. No rule changes.
 

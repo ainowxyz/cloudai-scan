@@ -1,3 +1,4 @@
+import { runChecks } from "@cloudaisecurity/checks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { anthropicConnector, assertReadOnly, cloudflareAccountConnector, cloudflareAiGatewayConnector, getJson, openaiConnector, redact, readNothing } from "../src/index.js";
 
@@ -482,6 +483,31 @@ describe("cloudflare account connector", () => {
     const read = await collect();
     expect(read.facts.workers![0]).toMatchObject({ routes: ["app.example.com/api/*"], customDomains: ["api.example.com"] });
     expect(read.facts.workers![0]!.hostnamesReadable).toBeUndefined();
+  });
+
+  it.each([
+    ["the documented name", { operations: 0 }, 0],
+    ["the singular name a live account was sent", { operation: 0 }, 0],
+    ["a singular count above zero", { operation: 2 }, 2],
+    ["the documented name when both are there", { operations: 3, operation: 0 }, 3],
+    ["no count", {}, undefined],
+    ["a count that is not a number", { operation: "0" }, undefined],
+  ])("reads the cf-llm count from %s", async (_what, mapped_resources, expected) => {
+    mockFetch((url) => {
+      if (url.includes("/workers/")) return { body: { success: true, result: [] } };
+      if (url.includes("/api_gateway/labels/managed/cf-llm")) return { body: { success: true, result: { name: "cf-llm", mapped_resources } } };
+      if (url.includes("/api_gateway/operations")) return { body: { success: true, result: [] } };
+      if (url.includes("/rulesets/")) return { status: 404, body: { errors: [{ message: "not found" }] } };
+      if (url.includes("/bot_management")) return { body: { success: true, result: { fight_mode: false } } };
+      if (url.includes("/zones?")) return { body: { success: true, result: [{ id: "z1", name: "example.com" }] } };
+      if (url.includes("/access/apps")) return { body: { success: true, result: [] } };
+      return undefined;
+    });
+    const r = await cloudflareAccountConnector.collect({ secret: "cf-token-value", accountId: "acct" }, NOW);
+    expect(r.facts.zones![0]!.llmOperationCount).toBe(expected);
+    expect(r.errors.map((e) => e.message).join()).toMatch(expected === undefined ? /no operation count/ : /^$/);
+    const zone = runChecks("cloudflare-account", r.facts).find((x) => x.id === "ZONE-001")!;
+    expect(zone.status).toBe(expected === undefined ? "unverifiable" : expected === 0 ? "not_applicable" : "needs_review");
   });
 
   it("reads zero labelled endpoints as zero", async () => {

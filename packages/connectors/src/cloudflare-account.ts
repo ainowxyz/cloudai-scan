@@ -98,9 +98,11 @@ export const cloudflareAccountConnector: Connector<"cloudflare-account"> = {
         }
         // Cloudflare's own count of operations carrying the cf-llm managed label. No readable label, no claim.
         const label = await attempt(`GET /zones/${z.id}/api_gateway/labels/managed/cf-llm`, () =>
-          getJson<CfOne<{ mapped_resources?: { operations?: number } }>>(`${API}/zones/${z.id}/api_gateway/labels/managed/cf-llm?with_mapped_resource_counts=true`, headers),
+          getJson<CfOne<{ mapped_resources?: { operations?: number; operation?: number } }>>(`${API}/zones/${z.id}/api_gateway/labels/managed/cf-llm?with_mapped_resource_counts=true`, headers),
         );
-        const counted = label?.result?.mapped_resources?.operations;
+        // Cloudflare's reference shows `operations`; a live account was sent `operation` (2026-12-12).
+        const mapped = label?.result?.mapped_resources;
+        const counted = mapped?.operations ?? mapped?.operation;
         const llmOperationCount = typeof counted === "number" ? counted : undefined;
         if (label && llmOperationCount === undefined) errors.push({ endpoint: `GET /zones/${z.id}/api_gateway/labels/managed/cf-llm`, status: 200, message: `The response carried no operation count (mapped_resources: ${label.result?.mapped_resources === undefined ? "absent" : JSON.stringify(label.result.mapped_resources).slice(0, 80)}).` });
         let llmOperations: ZoneFact["llmOperations"] = llmOperationCount === 0 ? [] : undefined;
