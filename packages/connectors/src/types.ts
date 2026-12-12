@@ -46,9 +46,15 @@ export interface CredentialGuide {
   docsUrl: string;
   /**
    * true: the provider can restrict this credential to read-only, and the scope below does so.
-   * false: the provider issues it with write access we cannot remove; it is only used read-only by this code.
+   * false: the credential may have write access; it is only used read-only by this code. See `readOnlyOption`.
    */
   readOnlyByProvider: boolean;
+  /**
+   * Set when the provider lets this credential be created read-only, but does not require it: the name of the option
+   * to choose, in the provider's words. A credential created without it keeps write access, so `readOnlyByProvider`
+   * stays false: nothing here can tell which kind was pasted.
+   */
+  readOnlyOption?: string;
   /** The scope to grant, or what the credential can do when it cannot be restricted. */
   scope: string;
   /** What this code does with it. */

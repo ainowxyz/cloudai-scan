@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Connectors: OpenAI admin keys can be created with Permissions set to “Read only”, so the OpenAI guide no longer says they cannot be limited to read-only. `credentialGuide.readOnlyOption` names that option. `readOnlyByProvider` stays false for OpenAI, because a key created with “All” still has write access and the two cannot be told apart from here. Seen in OpenAI's “Create new admin key” dialog on 2026-12-12; a key created that way answered every request of a check.
 - Connectors: a failed `verify` now says why in `reason`. `refused` means the same input will not work: the provider answered that the credential will not do, or the Cloudflare account ID is missing. `unavailable` means it gave no usable answer (a timeout, a network error, 408, 425, 429 or 5xx), and its message no longer reads like a problem with the credential. No rule changes.
 
 ## 0.2.6 — 2026-11-13
