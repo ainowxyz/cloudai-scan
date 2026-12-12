@@ -1,5 +1,5 @@
 import type { CloudflareAccountFacts, WorkerFact, ZoneFact } from "@cloudaisecurity/checks";
-import { cloudflareListAll, getJson, ProviderHttpError, type CollectResult, type Connector, type Credentials, type VerifyResult } from "./types.js";
+import { cloudflareListAll, getJson, ProviderHttpError, type CollectResult, type Connector, type Credentials, type VerifyResult, verifyFailure } from "./types.js";
 
 const API = "https://api.cloudflare.com/client/v4";
 type CfList<T> = { success: boolean; result: T[]; result_info?: { total_count?: number; total_pages?: number } };
@@ -24,14 +24,13 @@ export const cloudflareAccountConnector: Connector<"cloudflare-account"> = {
   },
 
   async verify(creds: Credentials): Promise<VerifyResult> {
-    if (!creds.accountId) return { ok: false, permissions: [], error: "Account ID is required." };
+    if (!creds.accountId) return { ok: false, permissions: [], reason: "refused", error: "Account ID is required." };
     const headers = { authorization: `Bearer ${creds.secret}` };
     try {
       await getJson<CfList<unknown>>(`${API}/accounts/${creds.accountId}/workers/scripts`, headers);
       return { ok: true, permissions: ["workers:read"] };
     } catch (e) {
-      const status = e instanceof ProviderHttpError ? e.status : 0;
-      return { ok: false, permissions: [], error: status === 403 || status === 401 ? "Token lacks Workers Scripts Read on this account." : `Cloudflare returned ${status || "a network error"}.` };
+      return verifyFailure("Cloudflare", e, (status) => (status === 403 || status === 401 ? "Token lacks Workers Scripts Read on this account." : undefined));
     }
   },
 

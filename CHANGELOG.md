@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Connectors: a failed `verify` now says why in `reason`. `refused` means the provider answered that the credential will not do. `unavailable` means it gave no usable answer (a timeout, a network error, 408, 425, 429 or 5xx), and its message no longer reads like a problem with the credential. No rule changes.
+
 ## 0.2.6 — 2026-11-13
 
 Rules version 2026.11.5. Fixes from three rounds of code review. Results are stricter about what was actually read: where a rule used to pass, fail or call itself not applicable on a partial read, it now says Not readable or Needs review.

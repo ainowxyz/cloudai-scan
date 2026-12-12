@@ -1,5 +1,5 @@
 import type { AIGatewayFact, AIGatewayFacts } from "@cloudaisecurity/checks";
-import { cloudflareListAll, getJson, ProviderHttpError, type CollectResult, type Connector, type Credentials, type VerifyResult } from "./types.js";
+import { cloudflareListAll, getJson, ProviderHttpError, type CollectResult, type Connector, type Credentials, type VerifyResult, verifyFailure } from "./types.js";
 
 const API = "https://api.cloudflare.com/client/v4";
 
@@ -16,16 +16,15 @@ export const cloudflareAiGatewayConnector: Connector<"cloudflare-ai-gateway"> = 
   },
 
   async verify(creds: Credentials): Promise<VerifyResult> {
-    if (!creds.accountId) return { ok: false, permissions: [], error: "Account ID is required." };
+    if (!creds.accountId) return { ok: false, permissions: [], reason: "refused", error: "Account ID is required." };
     const headers = { authorization: `Bearer ${creds.secret}` };
     try {
       const v = await getJson<{ result: { status: string } }>(`${API}/user/tokens/verify`, headers);
-      if (v.result.status !== "active") return { ok: false, permissions: [], error: `Token status is ${v.result.status}.` };
+      if (v.result.status !== "active") return { ok: false, permissions: [], reason: "refused", error: `Token status is ${v.result.status}.` };
       await getJson<CfList<unknown>>(`${API}/accounts/${creds.accountId}/ai-gateway/gateways?per_page=1`, headers);
       return { ok: true, permissions: ["ai-gateway:read"] };
     } catch (e) {
-      const status = e instanceof ProviderHttpError ? e.status : 0;
-      return { ok: false, permissions: [], error: status === 403 ? "Token lacks AI Gateway Read on this account." : `Cloudflare returned ${status || "a network error"}.` };
+      return verifyFailure("Cloudflare", e, (status) => (status === 403 ? "Token lacks AI Gateway Read on this account." : undefined));
     }
   },
 

@@ -1,5 +1,5 @@
 import type { AnthropicFacts } from "@cloudaisecurity/checks";
-import { getJson, incompleteList, ProviderHttpError, type CollectResult, type Connector, type Credentials, type VerifyResult } from "./types.js";
+import { getJson, incompleteList, ProviderHttpError, type CollectResult, type Connector, type Credentials, type VerifyResult, verifyFailure } from "./types.js";
 
 const BASE = "https://api.anthropic.com/v1/organizations";
 const VERSION = "2023-06-01";
@@ -57,15 +57,12 @@ export const anthropicConnector: Connector<"anthropic"> = {
       await getJson(`${BASE}/users?limit=1`, headersFor(creds.secret));
       return { ok: true, permissions: ["organization:read", "workspaces:read", "api_keys:read"] };
     } catch (e) {
-      const status = e instanceof ProviderHttpError ? e.status : 0;
-      if (status === 401) return { ok: false, permissions: [], error: "Key rejected. Use an Admin API key (sk-ant-admin…) from an organization admin." };
-      if (status === 403 || status === 404)
-        return {
-          ok: false,
-          permissions: [],
-          error: "This key cannot read organization settings, so nothing could be checked with it. Anthropic's Admin API needs an Admin API key (sk-ant-admin…) created by an organization admin. Individual organizations do not have an Admin API.",
-        };
-      return { ok: false, permissions: [], error: `Anthropic returned ${status || "a network error"}.` };
+      return verifyFailure("Anthropic", e, (status) => {
+        if (status === 401) return "Key rejected. Use an Admin API key (sk-ant-admin…) from an organization admin.";
+        if (status === 403 || status === 404)
+          return "This key cannot read organization settings, so nothing could be checked with it. Anthropic's Admin API needs an Admin API key (sk-ant-admin…) created by an organization admin. Individual organizations do not have an Admin API.";
+        return undefined;
+      });
     }
   },
 

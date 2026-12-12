@@ -11,6 +11,11 @@ export interface VerifyResult {
   ok: boolean;
   /** Human-readable capabilities confirmed (used to show coverage in the UI). */
   permissions: string[];
+  /**
+   * Set when ok is false. "refused": the provider answered that this credential will not do, so it needs replacing.
+   * "unavailable": the provider did not give a usable answer (no response, 429, 5xx), which says nothing about the credential.
+   */
+  reason?: "refused" | "unavailable";
   /** Hint shown when ok is false. Never includes the secret. */
   error?: string;
 }
@@ -64,6 +69,21 @@ export class ProviderHttpError extends Error {
     this.endpoint = endpoint;
     this.status = status;
   }
+}
+
+/** Client errors that say "not now" instead of "not with this credential". */
+const TRY_LATER = new Set([408, 425, 429]);
+
+/**
+ * What a failed verify request says about the credential. Only a client error is the provider's answer about it; a
+ * timeout, a network error, rate limiting or a server error is not, and must not be shown as a rejected credential.
+ * `refusedHint` gives the advice for a refusal with that status; without one, the status is reported.
+ */
+export function verifyFailure(providerName: string, err: unknown, refusedHint: (status: number) => string | undefined): VerifyResult {
+  const status = err instanceof ProviderHttpError ? err.status : 0;
+  if (status >= 400 && status < 500 && !TRY_LATER.has(status))
+    return { ok: false, permissions: [], reason: "refused", error: refusedHint(status) ?? `${providerName} returned ${status}.` };
+  return { ok: false, permissions: [], reason: "unavailable", error: `${providerName} could not check this credential just now (${status ? `it returned ${status}` : "no usable response"}). Try again in a few minutes.` };
 }
 
 /**

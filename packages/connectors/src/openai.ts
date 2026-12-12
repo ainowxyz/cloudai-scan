@@ -1,5 +1,5 @@
 import type { OpenAIFacts, OpenAIProjectFact } from "@cloudaisecurity/checks";
-import { daysAgoUnix, getJson, incompleteList, isoFromUnix, ProviderHttpError, type CollectResult, type Connector, type Credentials, type VerifyResult } from "./types.js";
+import { daysAgoUnix, getJson, incompleteList, isoFromUnix, ProviderHttpError, type CollectResult, type Connector, type Credentials, type VerifyResult, verifyFailure } from "./types.js";
 
 const BASE = "https://api.openai.com/v1/organization";
 
@@ -36,8 +36,7 @@ export const openaiConnector: Connector<"openai"> = {
       await getJson<Page<unknown>>(`${BASE}/projects?limit=1`, headers);
       return { ok: true, permissions: ["organization.projects:read", "organization.users:read", "organization.api_keys:read"] };
     } catch (e) {
-      const status = e instanceof ProviderHttpError ? e.status : 0;
-      return { ok: false, permissions: [], error: status === 401 ? "Key rejected. Use an Admin API key created by an organization owner." : `OpenAI returned ${status || "a network error"}.` };
+      return verifyFailure("OpenAI", e, (status) => (status === 401 ? "Key rejected. Use an Admin API key created by an organization owner." : undefined));
     }
   },
 
