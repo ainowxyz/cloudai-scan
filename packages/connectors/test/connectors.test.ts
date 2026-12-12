@@ -454,6 +454,36 @@ describe("cloudflare account connector", () => {
     expect(r.errors.some((e) => /first 200 of 201 Workers/.test(e.message))).toBe(true);
   });
 
+  it.each([
+    ["routes", "/workers/routes"],
+    ["custom domains", "/workers/domains"],
+    ["zones", "/zones?"],
+  ])("marks a Worker's hostnames unread when the %s request fails, instead of reading them as none", async (_what, failing) => {
+    const collect = async (refuse?: string) => {
+      mockFetch((url) => {
+        if (refuse && url.includes(refuse)) return { status: 403, body: { errors: [{ message: "forbidden" }] } };
+        if (url.includes("/settings")) return { body: { success: true, result: { bindings: [] } } };
+        if (url.includes("/subdomain")) return { body: { success: true, result: { enabled: false } } };
+        if (url.includes("/workers/scripts")) return { body: { success: true, result: [{ id: "api" }] } };
+        if (url.includes("/workers/domains")) return { body: { success: true, result: [{ service: "api", hostname: "api.example.com" }] } };
+        if (url.includes("/workers/routes")) return { body: { success: true, result: [{ script: "api", pattern: "app.example.com/api/*" }] } };
+        if (url.includes("/api_gateway/labels/managed/cf-llm")) return { body: { success: true, result: { name: "cf-llm", mapped_resources: { operations: 0 } } } };
+        if (url.includes("/rulesets/")) return { status: 404, body: { errors: [{ message: "not found" }] } };
+        if (url.includes("/bot_management")) return { body: { success: true, result: { fight_mode: false } } };
+        if (url.includes("/zones?")) return { body: { success: true, result: [{ id: "z1", name: "example.com" }] } };
+        if (url.includes("/access/apps")) return { body: { success: true, result: [] } };
+        return undefined;
+      });
+      return cloudflareAccountConnector.collect({ secret: "cf-token-value", accountId: "acct" }, NOW);
+    };
+    const refused = await collect(failing);
+    expect(refused.facts.workers![0]!.hostnamesReadable).toBe(false);
+    expect(refused.errors).toHaveLength(1);
+    const read = await collect();
+    expect(read.facts.workers![0]).toMatchObject({ routes: ["app.example.com/api/*"], customDomains: ["api.example.com"] });
+    expect(read.facts.workers![0]!.hostnamesReadable).toBeUndefined();
+  });
+
   it("reads zero labelled endpoints as zero", async () => {
     mockFetch((url) => {
       if (url.includes("/workers/")) return { body: { success: true, result: [] } };

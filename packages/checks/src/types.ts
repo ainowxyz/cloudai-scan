@@ -180,6 +180,9 @@ export interface WorkerFact {
   secretNames: string[];
   routes: string[];
   customDomains: string[];
+  /** false = some routes or custom domains in the account could not be read: the two lists above may be missing some. */
+  hostnamesReadable?: boolean;
+  /** undefined = not readable. */
   workersDevEnabled?: boolean;
   observabilityEnabled?: boolean;
   /** false = the settings could not be read: bindings and secretNames are then unknown, not empty. */

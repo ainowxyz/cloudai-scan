@@ -252,9 +252,13 @@ export const cloudflareAccountChecks: CheckDefinition<CloudflareAccountFacts>[] 
       const unread = unclassified(f.workers);
       if (ai.length === 0) return unread > 0 ? notReadable(settingsUnread(unread)) : notApplicable("No Workers with an AI binding or provider-key secret found.");
       const known = ai.filter((w) => w.workersDevEnabled !== undefined);
-      const exposed = known.filter((w) => w.workersDevEnabled && w.routes.length === 0 && w.customDomains.length === 0).map((w) => w.name);
+      const onlyWorkersDev = known.filter((w) => w.workersDevEnabled && w.routes.length === 0 && w.customDomains.length === 0);
+      const exposed = onlyWorkersDev.filter((w) => w.hostnamesReadable !== false).map((w) => w.name);
+      // No route or custom domain was seen, but some could not be read: the Worker may have one.
+      const unsettled = onlyWorkersDev.length - exposed.length;
       const observed = [`${exposed.length} of ${pluralise(ai.length, "AI Worker")} reachable only on workers.dev`];
       if (exposed.length > 0) return { status: "fail", summary: `${pluralise(exposed.length, "AI Worker")} ${agree(exposed.length, "is", "are")} reachable only on workers.dev.`, evidence: exposed.slice(0, 15), observed };
+      if (unsettled > 0) return notReadable(`Some routes or custom domains could not be read, so it is unknown whether ${pluralise(unsettled, "AI Worker")} ${agree(unsettled, "is", "are")} reachable only on workers.dev.`);
       if (known.length < ai.length) return notReadable(`workers.dev settings could not be read for ${pluralise(ai.length - known.length, "AI Worker")}.`);
       if (unread > 0) return notReadable(settingsUnread(unread));
       return { status: "pass", summary: "Every AI Worker is served through a zone or has workers.dev disabled.", evidence: [], observed };
@@ -280,12 +284,19 @@ export const cloudflareAccountChecks: CheckDefinition<CloudflareAccountFacts>[] 
       if (f.accessHostnames === undefined) return notReadable(`${pluralise(mcp.length, "MCP-like Worker")} found; Access applications could not be read with this API token.`, mcp.map((w) => w.name));
       const access = wholeHostAccess(f.accessHostnames);
       const rootOnly = rootPathAccess(f.accessHostnames);
+      // Hostnames that could not be read may be uncovered, so without them a Worker is neither covered nor known to be open.
+      const partly = (w: WorkerFact) => w.hostnamesReadable === false || w.workersDevEnabled === undefined;
       const open = mcp.filter((w) => {
         const hosts = [...w.routes.map(hostOf), ...w.customDomains];
         if (w.workersDevEnabled) return true;
-        return hosts.length === 0 || hosts.some((h) => !access.has(h.toLowerCase()));
+        return hosts.length === 0 ? !partly(w) : hosts.some((h) => !access.has(h.toLowerCase()));
       });
-      const observed = [`A Cloudflare Access application covers ${mcp.length - open.length} of ${pluralise(mcp.length, "MCP-like Worker")}`];
+      const unsettled = mcp.filter((w) => partly(w) && !open.includes(w));
+      const observed = [
+        `A Cloudflare Access application covers ${mcp.length - open.length - unsettled.length} of ${pluralise(mcp.length, "MCP-like Worker")}${unsettled.length > 0 ? `; hostnames not fully readable for ${unsettled.length}` : ""}`,
+      ];
+      if (open.length === 0 && unsettled.length > 0)
+        return notReadable(`Some hostnames (routes, custom domains or the workers.dev setting) could not be read for ${pluralise(unsettled.length, "MCP-like Worker")}, so full coverage by Cloudflare Access cannot be confirmed.`, unsettled.map((w) => w.name));
       if (open.length === 0 && unread > 0) return notReadable(settingsUnread(unread), mcp.map((w) => w.name));
       return open.length === 0
         ? { status: "pass", summary: "Every MCP-like Worker hostname belongs to a Cloudflare Access application.", evidence: mcp.map((w) => w.name), observed }
