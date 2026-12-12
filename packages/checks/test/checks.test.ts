@@ -221,6 +221,26 @@ describe("ai gateway", () => {
   it("unknown stored-key state is not readable", () => {
     expect(by({ gateways: [{ ...gw, hasByokKeys: undefined }], collectedAt: NOW }, "AIG-005").status).toBe("unverifiable");
   });
+
+  it("no listed key is not reported as no stored key", () => {
+    // The gateway finds a key by its name in Secrets Store, so one created there can be in use without being listed.
+    const r = by({ gateways: [{ ...gw, byokOnly: true }, { ...gw, id: "other" }], collectedAt: NOW }, "AIG-005");
+    expect(r.status).toBe("not_applicable");
+    expect(r.summary).toBe("Cloudflare lists no stored provider keys for any gateway. A key created directly in Secrets Store may not be listed.");
+    expect(r.observed).toEqual(["0 gateways with listed provider keys; 1 of 2 gateways require provider credentials"]);
+  });
+
+  it("a pass covers only the gateways whose keys are listed", () => {
+    const r = by({ gateways: [{ ...gw, byokOnly: true, hasByokKeys: true }, { ...gw, id: "other" }], collectedAt: NOW }, "AIG-005");
+    expect(r.status).toBe("pass");
+    expect(r.summary).toBe("Every gateway with listed provider keys requires them.");
+  });
+
+  it("a listed key with fallback allowed still fails", () => {
+    const r = by({ gateways: [{ ...gw, hasByokKeys: true }], collectedAt: NOW }, "AIG-005");
+    expect(r.status).toBe("fail");
+    expect(r.evidence).toEqual(["default"]);
+  });
 });
 
 describe("scoring", () => {
