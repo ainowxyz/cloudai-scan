@@ -105,11 +105,11 @@ export const aiGatewayChecks: CheckDefinition<AIGatewayFacts>[] = [
     id: "AIG-005",
     provider: "cloudflare-ai-gateway",
     title: "Stored provider keys cannot fall back to Unified Billing",
-    description: "For gateways that store your own provider keys, reads whether the gateway requires them. Without that setting a request can fall back to Cloudflare's Unified Billing credits.",
+    description: "For gateways where Cloudflare lists your own stored provider keys, reads whether the gateway requires them. Without that setting a request can fall back to Cloudflare's Unified Billing credits.",
     severity: "low",
     source: `${LIST}: result[].byok_only; GET /accounts/{account_id}/ai-gateway/gateways/{gateway_id}/provider_configs: count`,
     docsUrl: "https://developers.cloudflare.com/ai-gateway/configuration/bring-your-own-keys/",
-    limits: "Counts stored provider key configurations; key values are never read. It does not show which provider each request used.",
+    limits: "Counts the provider keys Cloudflare lists for each gateway; key values are never read. The gateway finds a key by its name in Secrets Store, so a key created there directly may be in use without being listed. It does not show which provider each request used.",
     remediation: "Enable 'Require provider credentials' (byok_only) on gateways with stored keys.",
     answers: [{ framework: "generic-ai", itemId: "GAI-14" }],
     evaluate: (f) => {
@@ -118,11 +118,13 @@ export const aiGatewayChecks: CheckDefinition<AIGatewayFacts>[] = [
       const withKeys = f.gateways!.filter((x) => x.hasByokKeys);
       const unknown = f.gateways!.filter((x) => x.hasByokKeys === undefined);
       const lax = withKeys.filter((x) => !x.byokOnly).map((x) => x.id);
-      const observed = [`${pluralise(withKeys.length, "gateway")} with stored provider keys; ${withKeys.length - lax.length} require them`];
-      if (lax.length > 0) return { status: "fail", summary: `${pluralise(lax.length, "gateway")} with stored keys ${agree(lax.length, "allows", "allow")} fallback to Unified Billing.`, evidence: lax, observed };
+      const required = f.gateways!.filter((x) => x.byokOnly).length;
+      const observed = [`${pluralise(withKeys.length, "gateway")} with listed provider keys; ${ofTotal(required, f.gateways!.length, "gateway", "requires", "require")} provider credentials`];
+      if (lax.length > 0) return { status: "fail", summary: `${pluralise(lax.length, "gateway")} with listed provider keys ${agree(lax.length, "allows", "allow")} fallback to Unified Billing.`, evidence: lax, observed };
       if (unknown.length > 0) return notReadable(`Stored provider keys could not be listed for ${pluralise(unknown.length, "gateway")}.`);
-      if (withKeys.length === 0) return notApplicable("No gateway stores provider keys.");
-      return { status: "pass", summary: "Every gateway with stored keys requires them.", evidence: [], observed };
+      // None listed is not none stored: the gateway looks a key up by its Secrets Store name, not through this list.
+      if (withKeys.length === 0) return { ...notApplicable("Cloudflare lists no stored provider keys for any gateway. A key created directly in Secrets Store may not be listed."), observed };
+      return { status: "pass", summary: "Every gateway with listed provider keys requires them.", evidence: [], observed };
     },
   },
   {

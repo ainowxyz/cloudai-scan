@@ -157,7 +157,7 @@ export interface AIGatewayFact {
   rateLimitingLimit: number;
   rateLimitingInterval: number;
   byokOnly: boolean;
-  /** undefined = stored provider keys could not be listed. */
+  /** Cloudflare lists at least one stored provider key. False does not mean none is stored. undefined = the list could not be read. */
   hasByokKeys?: boolean;
   guardrailsEnabled: boolean;
   /** spend_limits.enabled with at least one enabled rule. */
