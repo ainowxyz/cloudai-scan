@@ -285,6 +285,61 @@ describe("anthropic connector", () => {
   });
 });
 
+describe("what a failed verify says about the credential", () => {
+  const creds = { secret: "a-credential-value", accountId: "acct" };
+  const all = { openaiConnector, anthropicConnector, cloudflareAccountConnector, cloudflareAiGatewayConnector };
+
+  for (const [name, connector] of Object.entries(all)) {
+    for (const status of [400, 401, 403, 404])
+      it(`${name}: ${status} is a refusal`, async () => {
+        mockFetch(() => ({ status, body: { error: { message: "no" } } }));
+        expect(await connector.verify(creds)).toMatchObject({ ok: false, reason: "refused" });
+      });
+
+    for (const status of [408, 429, 500, 502, 503, 529])
+      it(`${name}: ${status} says nothing about the credential`, async () => {
+        mockFetch(() => ({ status, body: { error: { message: "later" } } }));
+        const v = await connector.verify(creds);
+        expect(v).toMatchObject({ ok: false, reason: "unavailable" });
+        expect(v.error).toContain(`it returned ${status}`);
+        expect(v.error).not.toMatch(/reject|lacks|cannot read/i);
+      });
+
+    it(`${name}: a network error or an unreadable answer says nothing about the credential`, async () => {
+      vi.stubGlobal("fetch", async () => {
+        throw new TypeError("fetch failed");
+      });
+      expect(await connector.verify(creds)).toMatchObject({ ok: false, reason: "unavailable" });
+      vi.stubGlobal("fetch", async () => new Response("<html>gateway</html>", { status: 200 }));
+      expect(await connector.verify(creds)).toMatchObject({ ok: false, reason: "unavailable" });
+    });
+
+    it(`${name}: a timeout says nothing about the credential`, async () => {
+      vi.useFakeTimers();
+      try {
+        vi.stubGlobal("fetch", () => new Promise(() => undefined));
+        const pending = connector.verify(creds);
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(await pending).toMatchObject({ ok: false, reason: "unavailable" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  }
+
+  it("a missing Cloudflare account ID is a refusal that names it, and sends nothing", async () => {
+    const calls = mockFetch(() => ({ body: {} }));
+    for (const connector of [cloudflareAccountConnector, cloudflareAiGatewayConnector])
+      expect(await connector.verify({ secret: "a-credential-value" })).toMatchObject({ ok: false, reason: "refused", error: "Account ID is required." });
+    expect(calls).toEqual([]);
+  });
+
+  it("an inactive Cloudflare token is a refusal", async () => {
+    mockFetch(() => ({ body: { result: { status: "disabled" } } }));
+    expect(await cloudflareAiGatewayConnector.verify(creds)).toMatchObject({ ok: false, reason: "refused", error: "Token status is disabled." });
+  });
+});
+
 describe("cloudflare ai gateway connector", () => {
   it("reads gateway settings, stored keys and analytics", async () => {
     const calls = mockFetch((url) => {
