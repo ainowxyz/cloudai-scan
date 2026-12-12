@@ -26,7 +26,8 @@ export const openaiConnector: Connector<"openai"> = {
     label: "OpenAI Admin API key",
     docsUrl: "https://platform.openai.com/settings/organization/admin-keys",
     readOnlyByProvider: false,
-    scope: "OpenAI admin keys cover the whole organization and cannot be limited to read-only. This key could also create or delete projects, API keys and users.",
+    readOnlyOption: "Read only",
+    scope: "OpenAI admin keys cover the whole organization. Create this one with Permissions set to “Read only”. A key created with “All” could also create or delete projects, API keys and users.",
     use: "We send only GET requests to api.openai.com/v1/organization. Delete the key on the same page at any time.",
   },
 
