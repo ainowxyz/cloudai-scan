@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.7 — 2026-12-12
 
-Rule outcomes change for WRK-003, WRK-004, ZONE-001 and ZONE-002.
+Rules version 2026.12.1. Corrections from checking live accounts and from review. Rule outcomes change for WRK-003, WRK-004, ZONE-001 and ZONE-002; AIG-005 keeps its outcomes and changes its wording.
 
 - Cloudflare account: when a zone's Workers routes, the zone list or the Workers custom domains could not be read, Workers are marked `hostnamesReadable: false`. Until now the missing hostnames were read as none.
 - WRK-003 is Not readable, not Fail, when a Worker seems to be reachable only on workers.dev but some routes or custom domains could not be read.
