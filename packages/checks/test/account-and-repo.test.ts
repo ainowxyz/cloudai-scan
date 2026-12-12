@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { expressionMatches } from "../src/cloudflare-account.js";
-import { isProviderHost, PROVIDER_KEY_NAME, runChecks, type CloudflareAccountFacts, type RepoFacts } from "../src/index.js";
+import { isProviderHost, PROVIDER_KEY_NAME, runChecks, type CloudflareAccountFacts, type RepoFacts, type WorkerFact } from "../src/index.js";
 
 const NOW = "2026-11-03T00:00:00.000Z";
 
@@ -79,6 +79,48 @@ describe("cloudflare account checks", () => {
     expect(mixed.find((x) => x.id === "WRK-003")?.status).toBe("unverifiable");
     const failing = runChecks("cloudflare-account", { ...facts, workers: [...facts.workers!, unreadWorker] });
     expect(failing.find((x) => x.id === "WRK-001")?.status).toBe("fail");
+  });
+
+  describe("when some of a Worker's hostnames could not be read", () => {
+    const ai = { ...facts.workers![0]!, routes: [], workersDevEnabled: true };
+    const mcp = { ...facts.workers![1]!, workersDevEnabled: false };
+    const result = (id: string, workers: WorkerFact[], accessHostnames = ["mcp.example.com"]) => runChecks("cloudflare-account", { ...facts, workers, accessHostnames }).find((x) => x.id === id)!;
+
+    it("WRK-003 does not say a Worker is only on workers.dev", () => {
+      expect(result("WRK-003", [ai]).status).toBe("fail");
+      const unread = result("WRK-003", [{ ...ai, hostnamesReadable: false }]);
+      expect(unread.status).toBe("unverifiable");
+      expect(unread.summary).toMatch(/routes or custom domains could not be read/i);
+    });
+    it("WRK-003 still passes when the missing hostnames cannot change the result", () => {
+      expect(result("WRK-003", [{ ...ai, workersDevEnabled: false, hostnamesReadable: false }]).status).toBe("pass");
+      expect(result("WRK-003", [{ ...ai, routes: ["app.example.com/*"], hostnamesReadable: false }]).status).toBe("pass");
+    });
+    it("WRK-003 still fails on a Worker whose hostnames were all read", () => {
+      const mixed = result("WRK-003", [ai, { ...ai, name: "other", hostnamesReadable: false }]);
+      expect(mixed.status).toBe("fail");
+      expect(mixed.evidence).toEqual(["chat-api"]);
+    });
+    it("WRK-004 does not pass on the hostnames it did read", () => {
+      expect(result("WRK-004", [mcp]).status).toBe("pass");
+      const unread = result("WRK-004", [{ ...mcp, hostnamesReadable: false }]);
+      expect(unread.status).toBe("unverifiable");
+      expect(unread.evidence).toEqual(["docs-mcp"]);
+    });
+    it("WRK-004 does not pass when the workers.dev setting could not be read", () => {
+      expect(result("WRK-004", [{ ...mcp, workersDevEnabled: undefined }]).status).toBe("unverifiable");
+    });
+    it("WRK-004 does not report a Worker with no known hostname as uncovered", () => {
+      expect(result("WRK-004", [{ ...mcp, customDomains: [], hostnamesReadable: false }]).status).toBe("unverifiable");
+    });
+    it("WRK-004 still asks for review when a known hostname is uncovered, and does not count the unread Worker as covered", () => {
+      expect(result("WRK-004", [{ ...mcp, hostnamesReadable: false }], []).status).toBe("needs_review");
+      expect(result("WRK-004", [{ ...mcp, workersDevEnabled: true, hostnamesReadable: false }]).status).toBe("needs_review");
+      const mixed = result("WRK-004", [{ ...mcp, workersDevEnabled: true }, { ...mcp, name: "other-mcp", hostnamesReadable: false }]);
+      expect(mixed.status).toBe("needs_review");
+      expect(mixed.evidence).toHaveLength(1);
+      expect(mixed.observed).toEqual(["A Cloudflare Access application covers 0 of 2 MCP-like Workers; hostnames not fully readable for 1"]);
+    });
   });
 
   it("an Access application limited to a path does not cover the whole host", () => {

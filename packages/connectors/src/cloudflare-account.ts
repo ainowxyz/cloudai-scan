@@ -51,7 +51,9 @@ export const cloudflareAccountConnector: Connector<"cloudflare-account"> = {
 
     // Workers
     const scripts = (await attempt("GET /workers/scripts", () => getJson<CfList<any>>(`${API}/accounts/${acct}/workers/scripts`, headers)))?.result;
-    const domains = (await attempt("GET /workers/domains", () => getJson<CfList<any>>(`${API}/accounts/${acct}/workers/domains`, headers)))?.result ?? [];
+    const domains = (await attempt("GET /workers/domains", () => getJson<CfList<any>>(`${API}/accounts/${acct}/workers/domains`, headers)))?.result;
+    // Set when any request that lists routes or custom domains fails: a Worker's hostnames may then be incomplete.
+    let hostnamesUnread = domains === undefined;
     let workers: WorkerFact[] | undefined;
     if (scripts) {
       workers = [];
@@ -67,7 +69,7 @@ export const cloudflareAccountConnector: Connector<"cloudflare-account"> = {
           bindings: bindings.filter((b) => b.type !== "secret_text"),
           secretNames: bindings.filter((b) => b.type === "secret_text").map((b) => b.name),
           routes: [],
-          customDomains: domains.filter((d: any) => d.service === s.id).map((d: any) => String(d.hostname)),
+          customDomains: (domains ?? []).filter((d: any) => d.service === s.id).map((d: any) => String(d.hostname)),
           workersDevEnabled: subdomain?.result?.enabled,
           observabilityEnabled: settings === undefined ? undefined : settings.result?.observability?.enabled === true,
           // Without settings, no bindings and no secrets means "unknown", not "none".
@@ -88,16 +90,19 @@ export const cloudflareAccountConnector: Connector<"cloudflare-account"> = {
     if (zonesRaw) {
       zones = [];
       for (const z of zonesRaw) {
-        const routes = (await attempt(`GET /zones/${z.id}/workers/routes`, () => getJson<CfList<any>>(`${API}/zones/${z.id}/workers/routes`, headers)))?.result ?? [];
-        for (const r of routes) {
+        const routes = (await attempt(`GET /zones/${z.id}/workers/routes`, () => getJson<CfList<any>>(`${API}/zones/${z.id}/workers/routes`, headers)))?.result;
+        if (routes === undefined) hostnamesUnread = true;
+        for (const r of routes ?? []) {
           const w = workers?.find((x) => x.name === r.script);
           if (w) w.routes.push(String(r.pattern));
         }
         // Cloudflare's own count of operations carrying the cf-llm managed label. No readable label, no claim.
         const label = await attempt(`GET /zones/${z.id}/api_gateway/labels/managed/cf-llm`, () =>
-          getJson<CfOne<{ mapped_resources?: { operations?: number } }>>(`${API}/zones/${z.id}/api_gateway/labels/managed/cf-llm?with_mapped_resource_counts=true`, headers),
+          getJson<CfOne<{ mapped_resources?: { operations?: number; operation?: number } }>>(`${API}/zones/${z.id}/api_gateway/labels/managed/cf-llm?with_mapped_resource_counts=true`, headers),
         );
-        const counted = label?.result?.mapped_resources?.operations;
+        // Cloudflare's reference shows `operations`; a live account was sent `operation` (2026-12-12).
+        const mapped = label?.result?.mapped_resources;
+        const counted = mapped?.operations ?? mapped?.operation;
         const llmOperationCount = typeof counted === "number" ? counted : undefined;
         if (label && llmOperationCount === undefined) errors.push({ endpoint: `GET /zones/${z.id}/api_gateway/labels/managed/cf-llm`, status: 200, message: `The response carried no operation count (mapped_resources: ${label.result?.mapped_resources === undefined ? "absent" : JSON.stringify(label.result.mapped_resources).slice(0, 80)}).` });
         let llmOperations: ZoneFact["llmOperations"] = llmOperationCount === 0 ? [] : undefined;
@@ -133,6 +138,10 @@ export const cloudflareAccountConnector: Connector<"cloudflare-account"> = {
         });
       }
     }
+
+    // Routes are read per zone, so without the zone list none were read.
+    if (zonesRaw === undefined) hostnamesUnread = true;
+    if (hostnamesUnread) for (const w of workers ?? []) w.hostnamesReadable = false;
 
     // Access applications
     const apps = await attempt("GET /access/apps", () => cloudflareListAll<any>(`${API}/accounts/${acct}/access/apps`, headers, 100));
