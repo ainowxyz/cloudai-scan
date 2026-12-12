@@ -327,6 +327,13 @@ describe("what a failed verify says about the credential", () => {
     });
   }
 
+  it("a missing Cloudflare account ID is a refusal that names it, and sends nothing", async () => {
+    const calls = mockFetch(() => ({ body: {} }));
+    for (const connector of [cloudflareAccountConnector, cloudflareAiGatewayConnector])
+      expect(await connector.verify({ secret: "a-credential-value" })).toMatchObject({ ok: false, reason: "refused", error: "Account ID is required." });
+    expect(calls).toEqual([]);
+  });
+
   it("an inactive Cloudflare token is a refusal", async () => {
     mockFetch(() => ({ body: { result: { status: "disabled" } } }));
     expect(await cloudflareAiGatewayConnector.verify(creds)).toMatchObject({ ok: false, reason: "refused", error: "Token status is disabled." });

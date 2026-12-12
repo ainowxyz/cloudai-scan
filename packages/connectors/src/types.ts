@@ -12,8 +12,10 @@ export interface VerifyResult {
   /** Human-readable capabilities confirmed (used to show coverage in the UI). */
   permissions: string[];
   /**
-   * Set when ok is false. "refused": the provider answered that this credential will not do, so it needs replacing.
-   * "unavailable": the provider did not give a usable answer (no response, 429, 5xx), which says nothing about the credential.
+   * Set when ok is false. "refused": asking again with the same input will not help. Either the provider answered that
+   * this credential will not do, or the Cloudflare account ID is missing, in which case nothing was sent; `error` says
+   * what to change. "unavailable": the provider did not give a usable answer (no response, 429, 5xx), which says nothing
+   * about the credential.
    */
   reason?: "refused" | "unavailable";
   /** Hint shown when ok is false. Never includes the secret. */
