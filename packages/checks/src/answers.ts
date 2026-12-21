@@ -1,5 +1,6 @@
 import { anthropicChecks } from "./anthropic.js";
 import { aiGatewayChecks } from "./aigateway.js";
+import { awsBedrockChecks } from "./aws-bedrock.js";
 import { azureOpenAIChecks } from "./azure-openai.js";
 import { cloudflareAccountChecks } from "./cloudflare-account.js";
 import { openaiChecks } from "./openai.js";
@@ -105,8 +106,8 @@ export interface BuiltAnswers {
   incomplete: number;
 }
 
-const LABEL: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic", "cloudflare-ai-gateway": "Cloudflare AI Gateway", "cloudflare-account": "Cloudflare account", "azure-openai": "Azure OpenAI", repo: "Repository" };
-const CATALOGUE = new Map([...openaiChecks, ...anthropicChecks, ...aiGatewayChecks, ...cloudflareAccountChecks, ...azureOpenAIChecks, ...repoChecks].map((c) => [c.id, c] as const));
+const LABEL: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic", "cloudflare-ai-gateway": "Cloudflare AI Gateway", "cloudflare-account": "Cloudflare account", "azure-openai": "Azure OpenAI", "aws-bedrock": "AWS Bedrock", repo: "Repository" };
+const CATALOGUE = new Map([...openaiChecks, ...anthropicChecks, ...aiGatewayChecks, ...cloudflareAccountChecks, ...azureOpenAIChecks, ...awsBedrockChecks, ...repoChecks].map((c) => [c.id, c] as const));
 const READ = new Set(["pass", "fail", "needs_review"]);
 const NOT_APPLICABLE = /^\s*(n\/a\b|n\.a\.|not applicable\b)/i;
 
