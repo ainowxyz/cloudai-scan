@@ -95,15 +95,27 @@ export function verifyFailure(providerName: string, err: unknown, refusedHint: (
 }
 
 /**
- * The only requests this package can send. Everything is a GET to one of three provider API hosts,
- * plus one POST: Cloudflare's GraphQL analytics endpoint, which is read-only but uses POST for queries.
- * A request outside this list throws before it leaves, so "used read-only" is enforced here, not just promised.
+ * The only requests this package can send. Everything is a GET to one of four provider API hosts
+ * (OpenAI, Anthropic, Cloudflare, Azure Resource Manager), plus two restricted POSTs: Cloudflare's
+ * read-only GraphQL analytics query and Microsoft Entra ID's client_credentials token exchange for
+ * management.azure.com. A request outside this list throws before it leaves, so "used read-only" is
+ * enforced here, not just promised.
  */
 const ALLOWED: { host: string; method: "GET" | "POST"; path: RegExp }[] = [
   { host: "api.openai.com", method: "GET", path: /^\/v1\/organization\// },
   { host: "api.anthropic.com", method: "GET", path: /^\/v1\/organizations\// },
   { host: "api.cloudflare.com", method: "GET", path: /^\/client\/v4\/(accounts|zones|user\/tokens\/verify)(\/|\?|$)/ },
   { host: "api.cloudflare.com", method: "POST", path: /^\/client\/v4\/graphql$/ },
+  {
+    host: "management.azure.com",
+    method: "GET",
+    path: /^\/subscriptions\/[0-9a-f-]{36}(?:\/resourceGroups\/[^/?#]+)?\/providers\/Microsoft\.CognitiveServices\/accounts(?:\/[^/?#]+(?:\/(?:deployments|raiPolicies|providers\/Microsoft\.Insights\/diagnosticSettings))?)?$/i,
+  },
+  {
+    host: "login.microsoftonline.com",
+    method: "POST",
+    path: /^\/[0-9a-f-]{36}\/oauth2\/v2\.0\/token$/i,
+  },
 ];
 
 export function assertReadOnly(url: string, method = "GET"): void {
@@ -116,7 +128,9 @@ export function assertReadOnly(url: string, method = "GET"): void {
   const m = method.toUpperCase();
   const ok = u.protocol === "https:" && ALLOWED.some((a) => a.host === u.hostname && a.method === m && a.path.test(u.pathname));
   if (!ok) throw new Error(`Blocked request: ${m} ${u.hostname}${u.pathname} is not on the read-only allow-list.`);
-  if (m === "POST" && u.hostname === "api.cloudflare.com" && u.search !== "") throw new Error("Blocked request: unexpected query string.");
+  if (m === "POST" && (u.hostname === "api.cloudflare.com" || u.hostname === "login.microsoftonline.com") && u.search !== "") {
+    throw new Error("Blocked request: unexpected query string.");
+  }
 }
 
 /** A GraphQL body is only sent if it is a query; mutations are refused. */
@@ -129,6 +143,15 @@ function assertQueryOnly(body: unknown): void {
     throw new Error("Blocked request: unreadable GraphQL body.");
   }
   if (!/^\s*query\b/.test(query) || /\bmutation\b/.test(query)) throw new Error("Blocked request: only GraphQL queries are allowed.");
+}
+
+/** An Entra ID token request may only use client_credentials for management.azure.com. */
+function assertAzureTokenOnly(body: unknown): void {
+  const text = typeof body === "string" ? body : "";
+  const params = new URLSearchParams(text);
+  if (params.get("grant_type") !== "client_credentials" || params.get("scope") !== "https://management.azure.com/.default") {
+    throw new Error("Blocked request: only Azure Resource Manager client_credentials token requests are allowed.");
+  }
 }
 
 const SECRET_SHAPES = /\b(sk-[A-Za-z0-9_*.-]{6,}|sk-ant-[A-Za-z0-9_*.-]{6,}|Bearer\s+[A-Za-z0-9._~+/-]{8,}=*)/g;
@@ -150,7 +173,11 @@ export const REQUEST_TIMEOUT_MS = 30_000;
 export async function getJson<T>(url: string, headers: Record<string, string>, init?: RequestInit, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
   const method = (init?.method ?? "GET").toUpperCase();
   assertReadOnly(url, method);
-  if (method === "POST") assertQueryOnly(init?.body);
+  if (method === "POST") {
+    const host = new URL(url).hostname;
+    if (host === "login.microsoftonline.com") assertAzureTokenOnly(init?.body);
+    else assertQueryOnly(init?.body);
+  }
   const secret = (headers.authorization ?? headers["x-api-key"] ?? "").replace(/^Bearer\s+/i, "");
   const endpoint = redact(url.split("?")[0]!, secret);
   const controller = new AbortController();
