@@ -1,5 +1,6 @@
 import { anthropicChecks } from "./anthropic.js";
 import { aiGatewayChecks } from "./aigateway.js";
+import { azureOpenAIChecks } from "./azure-openai.js";
 import { cloudflareAccountChecks } from "./cloudflare-account.js";
 import { openaiChecks } from "./openai.js";
 import { genericAiAppendix } from "./questionnaires.js";
@@ -104,8 +105,8 @@ export interface BuiltAnswers {
   incomplete: number;
 }
 
-const LABEL: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic", "cloudflare-ai-gateway": "Cloudflare AI Gateway", "cloudflare-account": "Cloudflare account", repo: "Repository" };
-const CATALOGUE = new Map([...openaiChecks, ...anthropicChecks, ...aiGatewayChecks, ...cloudflareAccountChecks, ...repoChecks].map((c) => [c.id, c] as const));
+const LABEL: Record<string, string> = { openai: "OpenAI", anthropic: "Anthropic", "cloudflare-ai-gateway": "Cloudflare AI Gateway", "cloudflare-account": "Cloudflare account", "azure-openai": "Azure OpenAI", repo: "Repository" };
+const CATALOGUE = new Map([...openaiChecks, ...anthropicChecks, ...aiGatewayChecks, ...cloudflareAccountChecks, ...azureOpenAIChecks, ...repoChecks].map((c) => [c.id, c] as const));
 const READ = new Set(["pass", "fail", "needs_review"]);
 const NOT_APPLICABLE = /^\s*(n\/a\b|n\.a\.|not applicable\b)/i;
 

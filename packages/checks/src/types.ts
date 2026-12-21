@@ -260,12 +260,14 @@ export interface AzureOpenAIDeploymentFact {
   modelName: string;
   modelVersion: string | null;
   skuName: string | null;
+  raiPolicyName: string | null;
 }
 
 export interface AzureOpenAIRaiPolicyFact {
   name: string;
   hasContentFilters: boolean;
-  hasPromptShield: boolean;
+  hasJailbreakShield: boolean;
+  hasIndirectAttackShield: boolean;
 }
 
 export interface AzureOpenAIAccountFact {

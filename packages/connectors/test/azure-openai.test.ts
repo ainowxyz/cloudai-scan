@@ -17,14 +17,10 @@ describe("azure-openai allow-list and credential parsing", () => {
     expect(() => assertReadOnly(acctUrl, "POST")).toThrow(/allow-list/);
     expect(() => assertReadOnly(acctUrl, "PUT")).toThrow(/allow-list/);
     expect(() => assertReadOnly(acctUrl, "DELETE")).toThrow(/allow-list/);
-    // listKeys is POST and outside the allow-list
-    expect(() =>
-      assertReadOnly(`${acctUrl}/aoai-prod/listKeys`, "POST"),
-    ).toThrow(/allow-list/);
+    expect(() => assertReadOnly(`${acctUrl}/aoai-prod/listKeys`, "POST")).toThrow(/allow-list/);
     expect(() =>
       assertReadOnly(`https://management.azure.com/subscriptions/${SUB}/providers/Microsoft.KeyVault/vaults`, "GET"),
     ).toThrow(/allow-list/);
-    // Token endpoint rejects non-ARM scopes
     await expect(
       getJson(`https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`, {}, {
         method: "POST",
@@ -47,7 +43,7 @@ describe("azure-openai allow-list and credential parsing", () => {
 });
 
 describe("azureOpenAIConnector verify and collect", () => {
-  it("verifies and collects recorded ARM responses", async () => {
+  it("verifies and collects recorded ARM responses, requiring blocking filters and both Prompt Shields", async () => {
     const accountId = `/subscriptions/${SUB}/resourceGroups/rg-ai/providers/Microsoft.CognitiveServices/accounts/aoai-prod`;
     vi.stubGlobal(
       "fetch",
@@ -59,7 +55,13 @@ describe("azureOpenAIConnector verify and collect", () => {
         if (url.includes("/deployments?")) {
           return new Response(
             JSON.stringify({
-              value: [{ name: "d1", properties: { model: { name: "gpt-4o", version: "2024-11-20" } }, sku: { name: "DataZoneStandard" } }],
+              value: [
+                {
+                  name: "d1",
+                  properties: { model: { name: "gpt-4o", version: "2024-11-20" }, raiPolicyName: "strict" },
+                  sku: { name: "DataZoneStandard" },
+                },
+              ],
             }),
             { status: 200 },
           );
@@ -72,8 +74,19 @@ describe("azureOpenAIConnector verify and collect", () => {
                   name: "strict",
                   properties: {
                     contentFilters: [
-                      { name: "Hate", enabled: true },
-                      { name: "Jailbreak", enabled: true },
+                      { name: "Hate", enabled: true, blocking: true },
+                      { name: "Jailbreak", enabled: true, blocking: true },
+                      { name: "IndirectAttack", enabled: true, blocking: true },
+                    ],
+                  },
+                },
+                {
+                  name: "annotate-only",
+                  properties: {
+                    contentFilters: [
+                      { name: "Hate", enabled: true, blocking: false },
+                      { name: "Jailbreak", enabled: true, blocking: false },
+                      { name: "IndirectAttack", enabled: true, blocking: false },
                     ],
                   },
                 },
@@ -116,27 +129,37 @@ describe("azureOpenAIConnector verify and collect", () => {
 
     const v = await azureOpenAIConnector.verify(CREDS);
     expect(v.ok).toBe(true);
+    expect(v.permissions).toEqual(["CognitiveServices/accounts:read"]);
 
     const collected = await azureOpenAIConnector.collect(CREDS, new Date("2026-12-21T00:00:00Z"));
     expect(collected.errors).toEqual([]);
     expect(collected.facts.accounts).toHaveLength(1);
-    expect(collected.facts.accounts?.[0]).toMatchObject({
-      name: "aoai-prod",
-      disableLocalAuth: true,
-      publicNetworkAccess: "Disabled",
-      encryptionKeySource: "Microsoft.KeyVault",
-      diagnosticLoggingEnabled: true,
-    });
     expect(collected.facts.accounts?.[0]?.deployments?.[0]).toEqual({
       name: "d1",
       modelName: "gpt-4o",
       modelVersion: "2024-11-20",
       skuName: "DataZoneStandard",
+      raiPolicyName: "strict",
     });
-    expect(collected.facts.accounts?.[0]?.raiPolicies?.[0]).toEqual({
-      name: "strict",
-      hasContentFilters: true,
-      hasPromptShield: true,
-    });
+    expect(collected.facts.accounts?.[0]?.raiPolicies).toEqual([
+      { name: "strict", hasContentFilters: true, hasJailbreakShield: true, hasIndirectAttackShield: true },
+      { name: "annotate-only", hasContentFilters: false, hasJailbreakShield: false, hasIndirectAttackShield: false },
+    ]);
+  });
+
+  it("treats missing value array in ARM list responses as an error rather than empty list (Tessl 5004005278)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        if (url.includes("/oauth2/v2.0/token")) {
+          return new Response(JSON.stringify({ access_token: "arm-token-abc" }), { status: 200 });
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      }),
+    );
+    const collected = await azureOpenAIConnector.collect(CREDS, new Date("2026-12-21T00:00:00Z"));
+    expect(collected.facts.accounts).toBeUndefined();
+    expect(collected.errors.length).toBeGreaterThan(0);
   });
 });

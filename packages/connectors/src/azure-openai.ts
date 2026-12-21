@@ -68,8 +68,11 @@ async function armListAll<T>(firstUrl: string, headers: Record<string, string>, 
   const out: T[] = [];
   let nextUrl: string | undefined = firstUrl;
   for (let i = 0; i < maxPages && nextUrl; i++) {
-    const page: { value?: T[]; nextLink?: string } = await getJson<{ value?: T[]; nextLink?: string }>(nextUrl, headers);
-    out.push(...(page.value ?? []));
+    const page: { value?: unknown; nextLink?: string } = await getJson<{ value?: unknown; nextLink?: string }>(nextUrl, headers);
+    if (!Array.isArray(page?.value)) {
+      throw new ProviderHttpError(nextUrl.replace(ARM_BASE, "").split("?")[0]!, 502, "Unexpected Azure Resource Manager list response: missing value array.");
+    }
+    out.push(...(page.value as T[]));
     if (!page.nextLink) return out;
     nextUrl = page.nextLink;
   }
@@ -90,25 +93,28 @@ function isOpenAIAccount(raw: any): boolean {
 
 function parseRaiPolicy(raw: any): AzureOpenAIRaiPolicyFact {
   const filters: any[] = Array.isArray(raw?.properties?.contentFilters) ? raw.properties.contentFilters : [];
-  const enabledFilters = filters.filter((f) => f?.enabled !== false);
-  const hasContentFilters = enabledFilters.some((f) => {
+  // Require both enabled and blocking so annotation-only filters do not count as enforced filtering.
+  const enforced = filters.filter((f) => f?.enabled !== false && f?.blocking === true);
+  const hasContentFilters = enforced.some((f) => {
     const name = String(f?.name ?? "").toLowerCase();
     return name === "hate" || name === "sexual" || name === "violence" || name === "selfharm";
   });
-  const hasPromptShield = enabledFilters.some((f) => {
+  const hasJailbreakShield = enforced.some((f) => String(f?.name ?? "").toLowerCase() === "jailbreak");
+  const hasIndirectAttackShield = enforced.some((f) => {
     const name = String(f?.name ?? "").toLowerCase();
-    return name === "jailbreak" || name === "indirect_attack" || name === "indirectattack" || name.includes("prompt");
+    return name === "indirect_attack" || name === "indirectattack";
   });
-  return { name: String(raw?.name ?? ""), hasContentFilters, hasPromptShield };
+  return { name: String(raw?.name ?? ""), hasContentFilters, hasJailbreakShield, hasIndirectAttackShield };
 }
 
 export const azureOpenAIConnector: Connector<"azure-openai"> = {
   provider: "azure-openai",
   credentialGuide: {
-    label: "Microsoft Entra ID service principal (Reader role)",
+    label: "Microsoft Entra ID service principal",
     docsUrl: "https://learn.microsoft.com/en-us/azure/ai-services/openai/how-to/role-based-access-control",
-    readOnlyByProvider: true,
-    scope: "Assign the built-in Reader role on your Azure subscription or resource group containing Azure OpenAI resources. Reader cannot modify resources, read API keys or invoke models.",
+    readOnlyByProvider: false,
+    readOnlyOption: "Reader",
+    scope: "Assign the built-in Reader role on your Azure subscription or resource group containing Azure OpenAI resources. Reader cannot modify resources, read API keys or invoke models, though a service principal granted broader roles would still be accepted.",
     use: "We request an Azure Resource Manager access token from login.microsoftonline.com and send only GET requests to management.azure.com for CognitiveServices accounts, deployments, raiPolicies and diagnosticSettings.",
   },
 
@@ -120,7 +126,7 @@ export const azureOpenAIConnector: Connector<"azure-openai"> = {
       await getJson(accountsListUrl(parsed), { authorization: `Bearer ${token}` });
       return {
         ok: true,
-        permissions: ["CognitiveServices/accounts:read", "deployments:read", "raiPolicies:read", "diagnosticSettings:read"],
+        permissions: ["CognitiveServices/accounts:read"],
       };
     } catch (e) {
       return verifyFailure("Azure OpenAI", e, (status) => {
@@ -182,6 +188,7 @@ export const azureOpenAIConnector: Connector<"azure-openai"> = {
         modelName: String(d?.properties?.model?.name ?? "unknown"),
         modelVersion: d?.properties?.model?.version ? String(d.properties.model.version) : null,
         skuName: d?.sku?.name ? String(d.sku.name) : null,
+        raiPolicyName: typeof d?.properties?.raiPolicyName === "string" && d.properties.raiPolicyName.trim() ? d.properties.raiPolicyName.trim() : null,
       }));
 
       const rawRai = await attempt(`GET ${name}/raiPolicies`, () =>
@@ -190,12 +197,12 @@ export const azureOpenAIConnector: Connector<"azure-openai"> = {
       const raiPolicies: AzureOpenAIRaiPolicyFact[] | undefined = rawRai?.map(parseRaiPolicy);
 
       const rawDiag = await attempt(`GET ${name}/diagnosticSettings`, () =>
-        getJson<{ value?: any[] }>(`${ARM_BASE}${resourceId}/providers/Microsoft.Insights/diagnosticSettings?api-version=${INSIGHTS_API_VERSION}`, headers),
+        getJson<{ value?: unknown }>(`${ARM_BASE}${resourceId}/providers/Microsoft.Insights/diagnosticSettings?api-version=${INSIGHTS_API_VERSION}`, headers),
       );
       const diagnosticLoggingEnabled =
-        rawDiag === undefined
+        rawDiag === undefined || !Array.isArray(rawDiag.value)
           ? undefined
-          : (rawDiag.value ?? []).some(
+          : rawDiag.value.some(
               (s: any) =>
                 Array.isArray(s?.properties?.logs) && s.properties.logs.some((l: any) => l?.enabled === true),
             );

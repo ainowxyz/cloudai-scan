@@ -24,19 +24,27 @@ export const azureOpenAIChecks: CheckDefinition<AzureOpenAIFacts>[] = [
     evaluate: (f) => {
       if (!f.accounts) return notReadable("Azure OpenAI accounts could not be read with this credential.");
       if (f.accounts.length === 0) return notApplicable("No Azure OpenAI accounts found in scope.");
+      const readable = f.accounts.filter((a) => a.disableLocalAuth !== null);
       const unknown = f.accounts.filter((a) => a.disableLocalAuth === null);
-      if (unknown.length === f.accounts.length) return notReadable("disableLocalAuth was not returned for any Azure OpenAI account.");
-      const enabled = f.accounts.filter((a) => a.disableLocalAuth !== true);
-      const disabledCount = f.accounts.length - enabled.length;
-      const observed = [`${disabledCount} of ${pluralise(f.accounts.length, "Azure OpenAI account")} with static API keys disabled`];
-      return enabled.length === 0
-        ? { status: "pass", summary: "Static API key authentication is disabled on every Azure OpenAI account.", evidence: [], observed }
-        : {
-            status: "fail",
-            summary: `${pluralise(enabled.length, "Azure OpenAI account")} still ${agree(enabled.length, "allows", "allow")} static API key authentication.`,
-            evidence: enabled.slice(0, 10).map((a) => a.name),
-            observed,
-          };
+      if (readable.length === 0) return notReadable("disableLocalAuth was not returned for any Azure OpenAI account.");
+      const enabled = readable.filter((a) => a.disableLocalAuth === false);
+      const disabledCount = readable.length - enabled.length;
+      const observed = [
+        `${disabledCount} of ${pluralise(readable.length, "readable Azure OpenAI account")} with static API keys disabled`,
+        ...(unknown.length > 0 ? [`${pluralise(unknown.length, "account")} not readable`] : []),
+      ];
+      if (enabled.length > 0) {
+        return {
+          status: "fail",
+          summary: `${pluralise(enabled.length, "Azure OpenAI account")} still ${agree(enabled.length, "allows", "allow")} static API key authentication.`,
+          evidence: enabled.slice(0, 10).map((a) => a.name),
+          observed,
+        };
+      }
+      if (unknown.length > 0) {
+        return notReadable(`disableLocalAuth was not returned for ${pluralise(unknown.length, "Azure OpenAI account")}.`);
+      }
+      return { status: "pass", summary: "Static API key authentication is disabled on every Azure OpenAI account.", evidence: [], observed };
     },
   },
   {
@@ -54,20 +62,28 @@ export const azureOpenAIChecks: CheckDefinition<AzureOpenAIFacts>[] = [
       if (!f.accounts) return notReadable("Azure OpenAI accounts could not be read with this credential.");
       if (f.accounts.length === 0) return notApplicable("No Azure OpenAI accounts found in scope.");
       const readable = f.accounts.filter((a) => a.publicNetworkAccess !== null || a.networkDefaultAction !== null);
+      const unknown = f.accounts.filter((a) => a.publicNetworkAccess === null && a.networkDefaultAction === null);
       if (readable.length === 0) return notReadable("Network access settings were not returned for any Azure OpenAI account.");
-      const open = f.accounts.filter(
+      const open = readable.filter(
         (a) => a.publicNetworkAccess?.toLowerCase() !== "disabled" && a.networkDefaultAction?.toLowerCase() !== "deny",
       );
-      const restricted = f.accounts.length - open.length;
-      const observed = [`${restricted} of ${pluralise(f.accounts.length, "Azure OpenAI account")} with restricted network access`];
-      return open.length === 0
-        ? { status: "pass", summary: "Every Azure OpenAI account restricts public network access.", evidence: [], observed }
-        : {
-            status: "fail",
-            summary: `${pluralise(open.length, "Azure OpenAI account")} ${agree(open.length, "allows", "allow")} unrestricted public network access.`,
-            evidence: open.slice(0, 10).map((a) => a.name),
-            observed,
-          };
+      const restricted = readable.length - open.length;
+      const observed = [
+        `${restricted} of ${pluralise(readable.length, "readable Azure OpenAI account")} with restricted network access`,
+        ...(unknown.length > 0 ? [`${pluralise(unknown.length, "account")} not readable`] : []),
+      ];
+      if (open.length > 0) {
+        return {
+          status: "fail",
+          summary: `${pluralise(open.length, "Azure OpenAI account")} ${agree(open.length, "allows", "allow")} unrestricted public network access.`,
+          evidence: open.slice(0, 10).map((a) => a.name),
+          observed,
+        };
+      }
+      if (unknown.length > 0) {
+        return notReadable(`Network access settings were not returned for ${pluralise(unknown.length, "Azure OpenAI account")}.`);
+      }
+      return { status: "pass", summary: "Every Azure OpenAI account restricts public network access.", evidence: [], observed };
     },
   },
   {
@@ -84,29 +100,39 @@ export const azureOpenAIChecks: CheckDefinition<AzureOpenAIFacts>[] = [
     evaluate: (f) => {
       if (!f.accounts) return notReadable("Azure OpenAI accounts could not be read with this credential.");
       if (f.accounts.length === 0) return notApplicable("No Azure OpenAI accounts found in scope.");
-      const cmk = f.accounts.filter((a) => a.encryptionKeySource?.toLowerCase() === "microsoft.keyvault");
-      const missing = f.accounts.filter((a) => a.encryptionKeySource?.toLowerCase() !== "microsoft.keyvault");
-      const observed = [`${cmk.length} of ${pluralise(f.accounts.length, "Azure OpenAI account")} using customer-managed keys (Key Vault)`];
-      return missing.length === 0
-        ? { status: "pass", summary: "Every Azure OpenAI account uses a customer-managed key in Azure Key Vault.", evidence: [], observed }
-        : {
-            status: "fail",
-            summary: `${pluralise(missing.length, "Azure OpenAI account")} ${agree(missing.length, "does", "do")} not use a customer-managed encryption key.`,
-            evidence: missing.slice(0, 10).map((a) => a.name),
-            observed,
-          };
+      const readable = f.accounts.filter((a) => a.encryptionKeySource !== null);
+      const unknown = f.accounts.filter((a) => a.encryptionKeySource === null);
+      if (readable.length === 0) return notReadable("Encryption keySource was not returned for any Azure OpenAI account.");
+      const cmk = readable.filter((a) => a.encryptionKeySource!.toLowerCase() === "microsoft.keyvault");
+      const missing = readable.filter((a) => a.encryptionKeySource!.toLowerCase() !== "microsoft.keyvault");
+      const observed = [
+        `${cmk.length} of ${pluralise(readable.length, "readable Azure OpenAI account")} using customer-managed keys (Key Vault)`,
+        ...(unknown.length > 0 ? [`${pluralise(unknown.length, "account")} not readable`] : []),
+      ];
+      if (missing.length > 0) {
+        return {
+          status: "fail",
+          summary: `${pluralise(missing.length, "Azure OpenAI account")} ${agree(missing.length, "does", "do")} not use a customer-managed encryption key.`,
+          evidence: missing.slice(0, 10).map((a) => a.name),
+          observed,
+        };
+      }
+      if (unknown.length > 0) {
+        return notReadable(`Encryption keySource was not returned for ${pluralise(unknown.length, "Azure OpenAI account")}.`);
+      }
+      return { status: "pass", summary: "Every Azure OpenAI account uses a customer-managed key in Azure Key Vault.", evidence: [], observed };
     },
   },
   {
     id: "AZO-004",
     provider: "azure-openai",
-    title: "Responsible AI content filters and Prompt Shields are active",
-    description: "Reads raiPolicies on each Azure OpenAI account. Passes when every account with policies has content filtering and Prompt Shields (jailbreak / indirect attack detection) enabled.",
+    title: "Responsible AI content filters and Prompt Shields are active on deployments",
+    description: "Reads deployments and raiPolicies on each Azure OpenAI account. Passes when every deployment references an RAI policy that blocks harmful content and enables both Prompt Shields (jailbreak and indirect attack).",
     severity: "medium",
-    source: "GET /subscriptions/{subscriptionId}/providers/Microsoft.CognitiveServices/accounts/{name}/raiPolicies: properties.contentFilters",
+    source: "GET /subscriptions/{subscriptionId}/providers/Microsoft.CognitiveServices/accounts/{name}/deployments: properties.raiPolicyName; GET /subscriptions/{subscriptionId}/providers/Microsoft.CognitiveServices/accounts/{name}/raiPolicies: properties.contentFilters",
     docsUrl: DOCS_RAI,
-    limits: "Shows configured RAI policies on the account. It does not verify how applications handle blocked responses or test live prompt injection resistance.",
-    remediation: "Enable content filters and Prompt Shields (jailbreak and indirect attack detection) in the Responsible AI policy assigned to each deployment.",
+    limits: "Shows blocking RAI policies assigned to deployments. It does not test live prompt injection resistance or inspect application-level handling of filtered responses.",
+    remediation: "Assign a Responsible AI policy with blocking content filters and both Prompt Shields (jailbreak and indirect attack) to every deployment.",
     answers: [
       { framework: "generic-ai", itemId: "GAI-16" },
       { framework: "generic-ai", itemId: "GAI-17" },
@@ -114,27 +140,53 @@ export const azureOpenAIChecks: CheckDefinition<AzureOpenAIFacts>[] = [
     evaluate: (f) => {
       if (!f.accounts) return notReadable("Azure OpenAI accounts could not be read with this credential.");
       if (f.accounts.length === 0) return notApplicable("No Azure OpenAI accounts found in scope.");
-      const unreadable = f.accounts.filter((a) => a.raiPolicies === undefined);
-      if (unreadable.length === f.accounts.length) return notReadable("Responsible AI policies could not be read for any Azure OpenAI account.");
-      const readable = f.accounts.filter((a) => a.raiPolicies !== undefined);
-      const protectedAccounts = readable.filter((a) => a.raiPolicies!.some((p) => p.hasContentFilters && p.hasPromptShield));
-      const unprotected = readable.filter((a) => !a.raiPolicies!.some((p) => p.hasContentFilters && p.hasPromptShield));
+      const unreadable = f.accounts.filter((a) => a.raiPolicies === undefined || a.deployments === undefined);
+      const readable = f.accounts.filter((a) => a.raiPolicies !== undefined && a.deployments !== undefined);
+      if (readable.length === 0) return notReadable("Deployments or Responsible AI policies could not be read for any Azure OpenAI account.");
+
+      let totalDeployments = 0;
+      let protectedDeployments = 0;
+      const unprotected: string[] = [];
+
+      for (const account of readable) {
+        const policyByName = new Map(account.raiPolicies!.map((p) => [p.name.toLowerCase(), p] as const));
+        for (const dep of account.deployments!) {
+          totalDeployments++;
+          const assigned = dep.raiPolicyName ? policyByName.get(dep.raiPolicyName.toLowerCase()) : undefined;
+          const ok = Boolean(assigned && assigned.hasContentFilters && assigned.hasJailbreakShield && assigned.hasIndirectAttackShield);
+          if (ok) protectedDeployments++;
+          else unprotected.push(`${account.name}/${dep.name}`);
+        }
+      }
+
+      if (totalDeployments === 0) {
+        if (unreadable.length > 0) {
+          return notReadable(`Deployments or Responsible AI policies could not be read on ${pluralise(unreadable.length, "Azure OpenAI account")}.`);
+        }
+        return notApplicable("No model deployments found on the connected Azure OpenAI accounts.");
+      }
+
       const observed = [
-        `${protectedAccounts.length} of ${pluralise(readable.length, "readable Azure OpenAI account")} with content filters and Prompt Shields`,
+        `${protectedDeployments} of ${pluralise(totalDeployments, "deployment")} with blocking content filters and both Prompt Shields`,
         ...(unreadable.length > 0 ? [`${pluralise(unreadable.length, "account")} not readable`] : []),
       ];
       if (unprotected.length > 0) {
         return {
           status: "fail",
-          summary: `${pluralise(unprotected.length, "Azure OpenAI account")} ${agree(unprotected.length, "lacks", "lack")} an active Responsible AI policy with content filters and Prompt Shields.`,
-          evidence: unprotected.slice(0, 10).map((a) => a.name),
+          summary: `${pluralise(unprotected.length, "deployment")} ${agree(unprotected.length, "lacks", "lack")} an assigned Responsible AI policy with blocking content filters and both Prompt Shields.`,
+          evidence: unprotected.slice(0, 10),
           observed,
         };
       }
       if (unreadable.length > 0) {
-        return notReadable(`Responsible AI policies could not be read on ${pluralise(unreadable.length, "Azure OpenAI account")}.`);
+        return notReadable(`Deployments or Responsible AI policies could not be read on ${pluralise(unreadable.length, "Azure OpenAI account")}.`);
       }
-      return { status: "pass", summary: "Every Azure OpenAI account has content filters and Prompt Shields configured.", evidence: [], observed };
+      return {
+        status: "pass",
+        summary: "Every Azure OpenAI deployment uses a Responsible AI policy with blocking content filters and both Prompt Shields.",
+        evidence: [],
+        observed,
+      };
     },
   },
   {
@@ -207,11 +259,16 @@ export const azureOpenAIChecks: CheckDefinition<AzureOpenAIFacts>[] = [
         if (unreadable.length > 0) return notReadable(`Deployments could not be read on ${pluralise(unreadable.length, "Azure OpenAI account")}.`);
         return notApplicable("No model deployments found on the connected Azure OpenAI accounts.");
       }
+      const readableCount = f.accounts.length - unreadable.length;
+      const partialNote = unreadable.length > 0 ? ` (${pluralise(unreadable.length, "account")} not readable)` : "";
       return {
         status: "pass",
-        summary: `${pluralise(rows.length, "model deployment")} found across ${pluralise(f.accounts.length - unreadable.length, "Azure OpenAI account")}.`,
+        summary: `${pluralise(rows.length, "model deployment")} found across ${pluralise(readableCount, "readable Azure OpenAI account")}${partialNote}.`,
         evidence: [],
-        observed: [...new Set(observed)].slice(0, 50),
+        observed: [
+          ...[...new Set(observed)].slice(0, 49),
+          ...(unreadable.length > 0 ? [`${pluralise(unreadable.length, "Azure OpenAI account")} could not be inventoried`] : []),
+        ],
         table: { subject: "Model", columns: ["SKU", "Region"], rows: rows.slice(0, 50) },
       };
     },

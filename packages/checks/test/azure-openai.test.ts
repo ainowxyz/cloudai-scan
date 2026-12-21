@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { runChecks, type AzureOpenAIFacts } from "../src/index.js";
+import { buildAnswers, runChecks, type AzureOpenAIFacts } from "../src/index.js";
 
 const byId = (facts: AzureOpenAIFacts) => new Map(runChecks("azure-openai", facts).map((r) => [r.id, r]));
 
@@ -12,24 +12,35 @@ const passingAccount = {
   networkDefaultAction: "Deny",
   encryptionKeySource: "Microsoft.KeyVault",
   deployments: [
-    { name: "gpt-4o-prod", modelName: "gpt-4o", modelVersion: "2024-11-20", skuName: "DataZoneStandard" },
+    { name: "gpt-4o-prod", modelName: "gpt-4o", modelVersion: "2024-11-20", skuName: "DataZoneStandard", raiPolicyName: "strict-rai" },
   ],
-  raiPolicies: [{ name: "strict-rai", hasContentFilters: true, hasPromptShield: true }],
+  raiPolicies: [{ name: "strict-rai", hasContentFilters: true, hasJailbreakShield: true, hasIndirectAttackShield: true }],
   diagnosticLoggingEnabled: true,
 };
 
 describe("Azure OpenAI checks (AZO-001..AZO-006)", () => {
-  it("passes every rule when accounts are hardened and readable", () => {
-    const res = byId({ accounts: [passingAccount], collectedAt: "2026-12-21T00:00:00Z" });
+  it("passes every rule when accounts are hardened and readable, and feeds buildAnswers", () => {
+    const results = runChecks("azure-openai", { accounts: [passingAccount], collectedAt: "2026-12-21T00:00:00Z" });
+    const res = new Map(results.map((r) => [r.id, r]));
     for (const id of ["AZO-001", "AZO-002", "AZO-003", "AZO-004", "AZO-005", "AZO-006"]) {
       expect(res.get(id)?.status, id).toBe("pass");
     }
     expect(res.get("AZO-006")?.table?.rows).toEqual([
       { name: "gpt-4o (2024-11-20)", values: ["DataZoneStandard", "uksouth"] },
     ]);
+
+    // Tessl 5004005250: AZO checks must be recognized by buildAnswers CATALOGUE
+    const built = buildAnswers({
+      providers: ["azure-openai"],
+      accountCount: 1,
+      results: results.map((r) => ({ checkId: r.id, provider: r.provider, status: r.status, summary: r.summary, observed: r.observed, table: r.table })),
+      statements: [],
+    });
+    const gai12 = built.answers.find((a) => a.id === "GAI-12");
+    expect(gai12?.observed.some((o) => o.checkId === "AZO-001")).toBe(true);
   });
 
-  it("fails AZO-001..AZO-005 when controls are weak or disabled", () => {
+  it("fails AZO-001..AZO-005 when controls are weak, unused, or missing one Prompt Shield", () => {
     const res = byId({
       accounts: [
         {
@@ -38,7 +49,12 @@ describe("Azure OpenAI checks (AZO-001..AZO-006)", () => {
           publicNetworkAccess: "Enabled",
           networkDefaultAction: "Allow",
           encryptionKeySource: "Microsoft.CognitiveServices",
-          raiPolicies: [{ name: "default", hasContentFilters: true, hasPromptShield: false }],
+          // Unused strict-rai exists, but deployment uses weak-rai missing indirect attack shield
+          deployments: [{ name: "d1", modelName: "gpt-4o", modelVersion: "2024-11-20", skuName: "GlobalStandard", raiPolicyName: "weak-rai" }],
+          raiPolicies: [
+            { name: "strict-rai", hasContentFilters: true, hasJailbreakShield: true, hasIndirectAttackShield: true },
+            { name: "weak-rai", hasContentFilters: true, hasJailbreakShield: true, hasIndirectAttackShield: false },
+          ],
           diagnosticLoggingEnabled: false,
         },
       ],
@@ -49,19 +65,24 @@ describe("Azure OpenAI checks (AZO-001..AZO-006)", () => {
     }
   });
 
-  it("reports unverifiable (not readable) when endpoints could not be read", () => {
+  it("reports unverifiable (not fail) when settings are null/unknown and discloses partial AZO-006 coverage", () => {
     const allUnread = byId({ collectedAt: "2026-12-21T00:00:00Z" });
     for (const id of ["AZO-001", "AZO-002", "AZO-003", "AZO-004", "AZO-005", "AZO-006"]) {
       expect(allUnread.get(id)?.status, id).toBe("unverifiable");
     }
 
-    const partialUnread = byId({
+    // One passing account + one account with null/undefined settings -> AZO-001..005 unverifiable (never fail), AZO-006 discloses missing account
+    const partial = byId({
       accounts: [
+        passingAccount,
         {
           ...passingAccount,
+          id: "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-ai/providers/Microsoft.CognitiveServices/accounts/aoai-unknown",
+          name: "aoai-unknown",
           disableLocalAuth: null,
           publicNetworkAccess: null,
           networkDefaultAction: null,
+          encryptionKeySource: null,
           deployments: undefined,
           raiPolicies: undefined,
           diagnosticLoggingEnabled: undefined,
@@ -69,9 +90,11 @@ describe("Azure OpenAI checks (AZO-001..AZO-006)", () => {
       ],
       collectedAt: "2026-12-21T00:00:00Z",
     });
-    for (const id of ["AZO-001", "AZO-002", "AZO-004", "AZO-005", "AZO-006"]) {
-      expect(partialUnread.get(id)?.status, id).toBe("unverifiable");
+    for (const id of ["AZO-001", "AZO-002", "AZO-003", "AZO-004", "AZO-005"]) {
+      expect(partial.get(id)?.status, id).toBe("unverifiable");
     }
+    expect(partial.get("AZO-006")?.summary).toContain("1 account not readable");
+    expect(partial.get("AZO-006")?.observed.some((o) => o.includes("could not be inventoried"))).toBe(true);
   });
 
   it("reports not_applicable when no Azure OpenAI accounts exist in scope", () => {
