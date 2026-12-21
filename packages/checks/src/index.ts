@@ -1,6 +1,7 @@
 import { aiGatewayChecks } from "./aigateway.js";
 import { anthropicChecks } from "./anthropic.js";
 import { awsBedrockChecks } from "./aws-bedrock.js";
+import { azureOpenAIChecks } from "./azure-openai.js";
 import { cloudflareAccountChecks } from "./cloudflare-account.js";
 import { openaiChecks } from "./openai.js";
 import { repoChecks } from "./repo.js";
@@ -10,7 +11,7 @@ export * from "./types.js";
 export * from "./questionnaires.js";
 export * from "./patterns.js";
 export * from "./answers.js";
-export { openaiChecks, anthropicChecks, aiGatewayChecks, cloudflareAccountChecks, awsBedrockChecks, repoChecks };
+export { openaiChecks, anthropicChecks, aiGatewayChecks, cloudflareAccountChecks, azureOpenAIChecks, awsBedrockChecks, repoChecks };
 
 export const CHECKS_VERSION = "2026.12.2";
 
@@ -20,6 +21,7 @@ export const PROVIDER_LABEL: Record<Provider, string> = {
   anthropic: "Anthropic",
   "cloudflare-ai-gateway": "Cloudflare AI Gateway",
   "cloudflare-account": "Cloudflare account",
+  "azure-openai": "Azure OpenAI",
   "aws-bedrock": "AWS Bedrock",
   repo: "Repository",
 };
@@ -29,6 +31,7 @@ const registry: { [P in Provider]: CheckDefinition<FactsFor<P>>[] } = {
   anthropic: anthropicChecks,
   "cloudflare-ai-gateway": aiGatewayChecks,
   "cloudflare-account": cloudflareAccountChecks,
+  "azure-openai": azureOpenAIChecks,
   "aws-bedrock": awsBedrockChecks,
   repo: repoChecks,
 };
@@ -38,7 +41,7 @@ export function checksFor<P extends Provider>(provider: P): CheckDefinition<Fact
 }
 
 export function allChecks(): CheckDefinition<any>[] {
-  return [...openaiChecks, ...anthropicChecks, ...aiGatewayChecks, ...cloudflareAccountChecks, ...awsBedrockChecks, ...repoChecks];
+  return [...openaiChecks, ...anthropicChecks, ...aiGatewayChecks, ...cloudflareAccountChecks, ...azureOpenAIChecks, ...awsBedrockChecks, ...repoChecks];
 }
 
 /** Evaluate every check for a provider against collected facts. Never throws: a broken rule degrades to `unverifiable`. */

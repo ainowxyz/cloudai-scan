@@ -1,4 +1,4 @@
-export type Provider = "openai" | "anthropic" | "cloudflare-ai-gateway" | "cloudflare-account" | "aws-bedrock" | "repo";
+export type Provider = "openai" | "anthropic" | "cloudflare-ai-gateway" | "cloudflare-account" | "azure-openai" | "aws-bedrock" | "repo";
 
 export type Severity = "high" | "medium" | "low" | "info";
 
@@ -255,6 +255,39 @@ export interface RepoFacts {
   collectedAt: string;
 }
 
+export interface AzureOpenAIDeploymentFact {
+  name: string;
+  modelName: string;
+  modelVersion: string | null;
+  skuName: string | null;
+  raiPolicyName: string | null;
+}
+
+export interface AzureOpenAIRaiPolicyFact {
+  name: string;
+  hasContentFilters: boolean;
+  hasJailbreakShield: boolean;
+  hasIndirectAttackShield: boolean;
+}
+
+export interface AzureOpenAIAccountFact {
+  id: string;
+  name: string;
+  location: string;
+  disableLocalAuth: boolean | null;
+  publicNetworkAccess: string | null;
+  networkDefaultAction: string | null;
+  encryptionKeySource: string | null;
+  deployments?: AzureOpenAIDeploymentFact[];
+  raiPolicies?: AzureOpenAIRaiPolicyFact[];
+  diagnosticLoggingEnabled?: boolean;
+}
+
+export interface AzureOpenAIFacts {
+  accounts?: AzureOpenAIAccountFact[];
+  collectedAt: string;
+}
+
 export interface AwsBedrockGuardrailFact {
   id: string;
   name: string;
@@ -289,6 +322,8 @@ export type FactsFor<P extends Provider> = P extends "openai"
       ? AIGatewayFacts
       : P extends "cloudflare-account"
         ? CloudflareAccountFacts
-        : P extends "aws-bedrock"
-          ? AwsBedrockFacts
-          : RepoFacts;
+        : P extends "azure-openai"
+          ? AzureOpenAIFacts
+          : P extends "aws-bedrock"
+            ? AwsBedrockFacts
+            : RepoFacts;
