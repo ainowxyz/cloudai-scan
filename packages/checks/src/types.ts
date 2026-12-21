@@ -1,4 +1,4 @@
-export type Provider = "openai" | "anthropic" | "cloudflare-ai-gateway" | "cloudflare-account" | "repo";
+export type Provider = "openai" | "anthropic" | "cloudflare-ai-gateway" | "cloudflare-account" | "azure-openai" | "repo";
 
 export type Severity = "high" | "medium" | "low" | "info";
 
@@ -255,6 +255,37 @@ export interface RepoFacts {
   collectedAt: string;
 }
 
+export interface AzureOpenAIDeploymentFact {
+  name: string;
+  modelName: string;
+  modelVersion: string | null;
+  skuName: string | null;
+}
+
+export interface AzureOpenAIRaiPolicyFact {
+  name: string;
+  hasContentFilters: boolean;
+  hasPromptShield: boolean;
+}
+
+export interface AzureOpenAIAccountFact {
+  id: string;
+  name: string;
+  location: string;
+  disableLocalAuth: boolean | null;
+  publicNetworkAccess: string | null;
+  networkDefaultAction: string | null;
+  encryptionKeySource: string | null;
+  deployments?: AzureOpenAIDeploymentFact[];
+  raiPolicies?: AzureOpenAIRaiPolicyFact[];
+  diagnosticLoggingEnabled?: boolean;
+}
+
+export interface AzureOpenAIFacts {
+  accounts?: AzureOpenAIAccountFact[];
+  collectedAt: string;
+}
+
 export type FactsFor<P extends Provider> = P extends "openai"
   ? OpenAIFacts
   : P extends "anthropic"
@@ -263,4 +294,6 @@ export type FactsFor<P extends Provider> = P extends "openai"
       ? AIGatewayFacts
       : P extends "cloudflare-account"
         ? CloudflareAccountFacts
-        : RepoFacts;
+        : P extends "azure-openai"
+          ? AzureOpenAIFacts
+          : RepoFacts;

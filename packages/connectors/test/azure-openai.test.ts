@@ -1,0 +1,142 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { assertReadOnly, azureOpenAIConnector, getJson, parseAzureCredentials } from "../src/index.js";
+
+const TENANT = "11111111-1111-1111-1111-111111111111";
+const SUB = "22222222-2222-2222-2222-222222222222";
+const CLIENT = "33333333-3333-3333-3333-333333333333";
+const CREDS = { accountId: `${TENANT}/${SUB}/rg-ai`, secret: `${CLIENT}:super-secret-value-123` };
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("azure-openai allow-list and credential parsing", () => {
+  it("refuses non-GET methods and paths outside the allow-list on management.azure.com", async () => {
+    const acctUrl = `https://management.azure.com/subscriptions/${SUB}/resourceGroups/rg-ai/providers/Microsoft.CognitiveServices/accounts`;
+    expect(() => assertReadOnly(acctUrl, "GET")).not.toThrow();
+    expect(() => assertReadOnly(acctUrl, "POST")).toThrow(/allow-list/);
+    expect(() => assertReadOnly(acctUrl, "PUT")).toThrow(/allow-list/);
+    expect(() => assertReadOnly(acctUrl, "DELETE")).toThrow(/allow-list/);
+    // listKeys is POST and outside the allow-list
+    expect(() =>
+      assertReadOnly(`${acctUrl}/aoai-prod/listKeys`, "POST"),
+    ).toThrow(/allow-list/);
+    expect(() =>
+      assertReadOnly(`https://management.azure.com/subscriptions/${SUB}/providers/Microsoft.KeyVault/vaults`, "GET"),
+    ).toThrow(/allow-list/);
+    // Token endpoint rejects non-ARM scopes
+    await expect(
+      getJson(`https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`, {}, {
+        method: "POST",
+        body: "grant_type=client_credentials&scope=https://graph.microsoft.com/.default",
+      }),
+    ).rejects.toThrow(/client_credentials/);
+  });
+
+  it("validates GUIDs and credential format", () => {
+    expect(parseAzureCredentials({ accountId: "bad", secret: `${CLIENT}:secret-value` })).toHaveProperty("error");
+    expect(parseAzureCredentials({ accountId: `${TENANT}/${SUB}`, secret: "no-colon" })).toHaveProperty("error");
+    expect(parseAzureCredentials(CREDS)).toEqual({
+      tenantId: TENANT,
+      subscriptionId: SUB,
+      resourceGroup: "rg-ai",
+      clientId: CLIENT,
+      clientSecret: "super-secret-value-123",
+    });
+  });
+});
+
+describe("azureOpenAIConnector verify and collect", () => {
+  it("verifies and collects recorded ARM responses", async () => {
+    const accountId = `/subscriptions/${SUB}/resourceGroups/rg-ai/providers/Microsoft.CognitiveServices/accounts/aoai-prod`;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        if (url.includes("/oauth2/v2.0/token")) {
+          return new Response(JSON.stringify({ access_token: "arm-token-abc" }), { status: 200 });
+        }
+        if (url.includes("/deployments?")) {
+          return new Response(
+            JSON.stringify({
+              value: [{ name: "d1", properties: { model: { name: "gpt-4o", version: "2024-11-20" } }, sku: { name: "DataZoneStandard" } }],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/raiPolicies?")) {
+          return new Response(
+            JSON.stringify({
+              value: [
+                {
+                  name: "strict",
+                  properties: {
+                    contentFilters: [
+                      { name: "Hate", enabled: true },
+                      { name: "Jailbreak", enabled: true },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/diagnosticSettings?")) {
+          return new Response(
+            JSON.stringify({ value: [{ name: "diag1", properties: { logs: [{ category: "Audit", enabled: true }] } }] }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/Microsoft.CognitiveServices/accounts?")) {
+          return new Response(
+            JSON.stringify({
+              value: [
+                {
+                  id: accountId,
+                  name: "aoai-prod",
+                  kind: "OpenAI",
+                  location: "uksouth",
+                  properties: {
+                    disableLocalAuth: true,
+                    publicNetworkAccess: "Disabled",
+                    networkAcls: { defaultAction: "Deny" },
+                    encryption: { keySource: "Microsoft.KeyVault" },
+                  },
+                },
+                { id: "/subscriptions/x/other", name: "speech-only", kind: "SpeechServices", location: "uksouth", properties: {} },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response("not found", { status: 404 });
+      }),
+    );
+
+    const v = await azureOpenAIConnector.verify(CREDS);
+    expect(v.ok).toBe(true);
+
+    const collected = await azureOpenAIConnector.collect(CREDS, new Date("2026-12-21T00:00:00Z"));
+    expect(collected.errors).toEqual([]);
+    expect(collected.facts.accounts).toHaveLength(1);
+    expect(collected.facts.accounts?.[0]).toMatchObject({
+      name: "aoai-prod",
+      disableLocalAuth: true,
+      publicNetworkAccess: "Disabled",
+      encryptionKeySource: "Microsoft.KeyVault",
+      diagnosticLoggingEnabled: true,
+    });
+    expect(collected.facts.accounts?.[0]?.deployments?.[0]).toEqual({
+      name: "d1",
+      modelName: "gpt-4o",
+      modelVersion: "2024-11-20",
+      skuName: "DataZoneStandard",
+    });
+    expect(collected.facts.accounts?.[0]?.raiPolicies?.[0]).toEqual({
+      name: "strict",
+      hasContentFilters: true,
+      hasPromptShield: true,
+    });
+  });
+});
