@@ -107,7 +107,7 @@ const ALLOWED: { host?: string; hostPattern?: RegExp; method: "GET" | "POST"; pa
   {
     hostPattern: /^bedrock\.[a-z]{2}(?:-[a-z]+)+-\d+\.amazonaws\.com$/,
     method: "GET",
-    path: /^\/(logging\/modelinvocations|guardrails(?:\/[^/?#]+)?|custom-models|model-customization-jobs|inference-profiles|provisioned-model-throughputs)$/,
+    path: /^\/(logging\/modelinvocations|guardrails(?:\/[^/?#]+)?|custom-models(?:\/[^/?#]+)?|model-customization-jobs(?:\/[^/?#]+)?|inference-profiles|provisioned-model-throughputs)$/,
   },
 ];
 

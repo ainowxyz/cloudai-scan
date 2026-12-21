@@ -4,6 +4,7 @@ import { getJson, incompleteList, ProviderHttpError, type CollectResult, type Co
 
 const REGION_RE = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
 const ACCESS_KEY_RE = /^(?:AKIA|ASIA)[A-Z0-9]{16}$/;
+const MAX_DETAIL_FETCHES = 50;
 
 export interface ParsedAwsBedrockCreds {
   region: string;
@@ -59,8 +60,10 @@ async function bedrockListAll<T>(
     const sep = path.includes("?") ? "&" : "?";
     const urlPath = `${path}${nextToken ? `${sep}nextToken=${encodeURIComponent(nextToken)}` : ""}`;
     const res = await bedrockGet<Record<string, any>>(parsed, urlPath, now);
-    const items = Array.isArray(res[listKey]) ? (res[listKey] as T[]) : [];
-    out.push(...items);
+    if (!Array.isArray(res?.[listKey])) {
+      throw new ProviderHttpError(path.split("?")[0]!, 502, `Unexpected Bedrock list response: missing ${listKey} array.`);
+    }
+    out.push(...(res[listKey] as T[]));
     if (!res.nextToken) return out;
     nextToken = String(res.nextToken);
   }
@@ -95,10 +98,11 @@ function parseGuardrailDetail(detail: any, fallbackId: string, fallbackName: str
 export const awsBedrockConnector: Connector<"aws-bedrock"> = {
   provider: "aws-bedrock",
   credentialGuide: {
-    label: "AWS IAM read-only access key (AmazonBedrockReadOnly)",
+    label: "AWS IAM access key",
     docsUrl: "https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonBedrockReadOnly.html",
-    readOnlyByProvider: true,
-    scope: "Attach the AWS managed policy AmazonBedrockReadOnly (or a custom policy with bedrock:GetModelInvocationLoggingConfiguration, ListGuardrails, GetGuardrail, ListCustomModels, ListModelCustomizationJobs, ListInferenceProfiles and ListProvisionedModelThroughputs) in the connected region.",
+    readOnlyByProvider: false,
+    readOnlyOption: "AmazonBedrockReadOnly",
+    scope: "Attach the AWS managed policy AmazonBedrockReadOnly (or a custom read-only policy for Bedrock control-plane Get/List actions) in the connected region. A credential with broader IAM permissions would still be accepted.",
     use: "We send only SigV4-signed GET requests to bedrock.<region>.amazonaws.com. No model invocations or write calls are ever sent.",
   },
 
@@ -109,7 +113,7 @@ export const awsBedrockConnector: Connector<"aws-bedrock"> = {
       await bedrockGet(parsed, "/logging/modelinvocations");
       return {
         ok: true,
-        permissions: ["bedrock:GetModelInvocationLoggingConfiguration", "bedrock:ListGuardrails", "bedrock:ListInferenceProfiles"],
+        permissions: ["bedrock:GetModelInvocationLoggingConfiguration"],
       };
     } catch (e) {
       return verifyFailure("AWS Bedrock", e, (status) => {
@@ -156,34 +160,83 @@ export const awsBedrockConnector: Connector<"aws-bedrock"> = {
                 : null,
           };
 
-    const guardrailList = await attempt("GET /guardrails", () => bedrockListAll<any>(parsed, "/guardrails", "guardrails", now));
+    const guardrailList = await attempt("GET /guardrails", async () => {
+      const list = await bedrockListAll<any>(parsed, "/guardrails", "guardrails", now);
+      if (list.length > MAX_DETAIL_FETCHES) throw incompleteList("/guardrails");
+      return list;
+    });
     let guardrails: AwsBedrockGuardrailFact[] | undefined;
+    let guardrailsUnreadableCount = 0;
     if (guardrailList !== undefined) {
       guardrails = [];
-      for (const summary of guardrailList.slice(0, 50)) {
+      for (const summary of guardrailList) {
         const id = String(summary?.id ?? "");
         const name = String(summary?.name ?? id);
-        if (!id) continue;
-        const detail = await attempt(`GET /guardrails/${id}`, () => bedrockGet<any>(parsed, `/guardrails/${encodeURIComponent(id)}`, now));
+        const version = String(summary?.version ?? "DRAFT");
+        if (!id) {
+          guardrailsUnreadableCount++;
+          continue;
+        }
+        const detail = await attempt(`GET /guardrails/${id}`, () =>
+          bedrockGet<any>(parsed, `/guardrails/${encodeURIComponent(id)}?guardrailVersion=${encodeURIComponent(version)}`, now),
+        );
         if (detail) guardrails.push(parseGuardrailDetail(detail, id, name));
+        else guardrailsUnreadableCount++;
       }
     }
 
-    const customRaw = await attempt("GET /custom-models", () => bedrockListAll<any>(parsed, "/custom-models", "modelSummaries", now));
-    const customModels = customRaw?.map((m: any) => ({
-      name: String(m?.modelName ?? m?.modelArn ?? ""),
-      baseModelArn: m?.baseModelArn ? String(m.baseModelArn) : null,
-      hasKmsKey: typeof m?.modelKmsKeyArn === "string" && m.modelKmsKeyArn.trim().length > 0,
-    }));
+    const customRaw = await attempt("GET /custom-models", async () => {
+      const list = await bedrockListAll<any>(parsed, "/custom-models", "modelSummaries", now);
+      if (list.length > MAX_DETAIL_FETCHES) throw incompleteList("/custom-models");
+      return list;
+    });
+    let customModels: AwsBedrockFacts["customModels"];
+    if (customRaw !== undefined) {
+      customModels = [];
+      for (const summary of customRaw) {
+        const id = String(summary?.modelArn ?? summary?.modelName ?? "");
+        const name = String(summary?.modelName ?? id);
+        const baseModelArn = summary?.baseModelArn ? String(summary.baseModelArn) : null;
+        if (!id) {
+          customModels.push({ name, baseModelArn, hasKmsKey: null });
+          continue;
+        }
+        const detail = await attempt(`GET /custom-models/${name}`, () =>
+          bedrockGet<any>(parsed, `/custom-models/${encodeURIComponent(id)}`, now),
+        );
+        customModels.push({
+          name,
+          baseModelArn,
+          hasKmsKey: detail === undefined ? null : typeof detail?.modelKmsKeyArn === "string" && detail.modelKmsKeyArn.trim().length > 0,
+        });
+      }
+    }
 
-    const jobsRaw = await attempt("GET /model-customization-jobs", () =>
-      bedrockListAll<any>(parsed, "/model-customization-jobs", "modelCustomizationJobSummaries", now),
-    );
-    const customizationJobs = jobsRaw?.map((j: any) => ({
-      name: String(j?.jobName ?? j?.jobArn ?? ""),
-      hasKmsKey: typeof j?.customModelKmsKeyArn === "string" && j.customModelKmsKeyArn.trim().length > 0,
-      hasVpcConfig: Boolean(j?.vpcConfig?.subnetIds?.length),
-    }));
+    const jobsRaw = await attempt("GET /model-customization-jobs", async () => {
+      const list = await bedrockListAll<any>(parsed, "/model-customization-jobs", "modelCustomizationJobSummaries", now);
+      if (list.length > MAX_DETAIL_FETCHES) throw incompleteList("/model-customization-jobs");
+      return list;
+    });
+    let customizationJobs: AwsBedrockFacts["customizationJobs"];
+    if (jobsRaw !== undefined) {
+      customizationJobs = [];
+      for (const summary of jobsRaw) {
+        const id = String(summary?.jobArn ?? summary?.jobName ?? "");
+        const name = String(summary?.jobName ?? id);
+        if (!id) {
+          customizationJobs.push({ name, hasKmsKey: null, hasVpcConfig: null });
+          continue;
+        }
+        const detail = await attempt(`GET /model-customization-jobs/${name}`, () =>
+          bedrockGet<any>(parsed, `/model-customization-jobs/${encodeURIComponent(id)}`, now),
+        );
+        customizationJobs.push({
+          name,
+          hasKmsKey: detail === undefined ? null : typeof detail?.outputModelKmsKeyArn === "string" && detail.outputModelKmsKeyArn.trim().length > 0,
+          hasVpcConfig: detail === undefined ? null : Boolean(detail?.vpcConfig?.subnetIds?.length),
+        });
+      }
+    }
 
     const profilesRaw = await attempt("GET /inference-profiles", () =>
       bedrockListAll<any>(parsed, "/inference-profiles", "inferenceProfileSummaries", now),
@@ -205,6 +258,7 @@ export const awsBedrockConnector: Connector<"aws-bedrock"> = {
       region: parsed.region,
       invocationLogging,
       guardrails,
+      ...(guardrailsUnreadableCount > 0 ? { guardrailsUnreadableCount } : {}),
       customModels,
       customizationJobs,
       inferenceProfiles,

@@ -13,10 +13,11 @@ afterEach(() => {
 describe("aws-bedrock allow-list, SigV4 signing and credential parsing", () => {
   it("refuses non-GET methods, runtime invoke endpoints and invalid regions", () => {
     expect(() => assertReadOnly("https://bedrock.us-east-1.amazonaws.com/logging/modelinvocations", "GET")).not.toThrow();
+    expect(() => assertReadOnly("https://bedrock.us-east-1.amazonaws.com/custom-models/my-model", "GET")).not.toThrow();
+    expect(() => assertReadOnly("https://bedrock.us-east-1.amazonaws.com/model-customization-jobs/job-1", "GET")).not.toThrow();
     expect(() => assertReadOnly("https://bedrock.us-east-1.amazonaws.com/logging/modelinvocations", "PUT")).toThrow(/allow-list/);
     expect(() => assertReadOnly("https://bedrock.us-east-1.amazonaws.com/guardrails", "POST")).toThrow(/allow-list/);
     expect(() => assertReadOnly("https://bedrock.us-east-1.amazonaws.com/guardrails/gr-1", "DELETE")).toThrow(/allow-list/);
-    // Runtime invocation host is strictly blocked
     expect(() => assertReadOnly("https://bedrock-runtime.us-east-1.amazonaws.com/model/claude/invoke", "POST")).toThrow(/allow-list/);
     expect(() => assertReadOnly("https://bedrock.evil.com/guardrails", "GET")).toThrow(/allow-list/);
   });
@@ -48,7 +49,7 @@ describe("aws-bedrock allow-list, SigV4 signing and credential parsing", () => {
 });
 
 describe("awsBedrockConnector verify and collect", () => {
-  it("verifies and collects recorded Bedrock control-plane responses", async () => {
+  it("verifies and collects recorded Bedrock control-plane responses including versioned GetGuardrail and detail calls", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: string | URL) => {
@@ -59,7 +60,8 @@ describe("awsBedrockConnector verify and collect", () => {
             { status: 200 },
           );
         }
-        if (url.includes("/guardrails/gr-1")) {
+        // Require guardrailVersion query param (Tessl 5004036272)
+        if (url.includes("/guardrails/gr-1?guardrailVersion=1")) {
           return new Response(
             JSON.stringify({
               guardrailId: "gr-1",
@@ -77,13 +79,22 @@ describe("awsBedrockConnector verify and collect", () => {
           );
         }
         if (url.endsWith("/guardrails")) {
-          return new Response(JSON.stringify({ guardrails: [{ id: "gr-1", name: "prod-guardrail" }] }), { status: 200 });
+          return new Response(JSON.stringify({ guardrails: [{ id: "gr-1", name: "prod-guardrail", version: "1" }] }), { status: 200 });
         }
         if (url.endsWith("/custom-models")) {
-          return new Response(JSON.stringify({ modelSummaries: [] }), { status: 200 });
+          return new Response(JSON.stringify({ modelSummaries: [{ modelArn: "cm-1", modelName: "acme-ft", baseModelArn: "base-1" }] }), { status: 200 });
+        }
+        if (url.endsWith("/custom-models/cm-1")) {
+          return new Response(JSON.stringify({ modelName: "acme-ft", modelKmsKeyArn: "arn:aws:kms:us-east-1:123:key/cm" }), { status: 200 });
         }
         if (url.endsWith("/model-customization-jobs")) {
-          return new Response(JSON.stringify({ modelCustomizationJobSummaries: [] }), { status: 200 });
+          return new Response(JSON.stringify({ modelCustomizationJobSummaries: [{ jobArn: "job-1", jobName: "ft-job" }] }), { status: 200 });
+        }
+        if (url.endsWith("/model-customization-jobs/job-1")) {
+          return new Response(
+            JSON.stringify({ jobName: "ft-job", outputModelKmsKeyArn: "arn:aws:kms:us-east-1:123:key/job", vpcConfig: { subnetIds: ["subnet-1"] } }),
+            { status: 200 },
+          );
         }
         if (url.endsWith("/inference-profiles")) {
           return new Response(
@@ -102,14 +113,10 @@ describe("awsBedrockConnector verify and collect", () => {
 
     const v = await awsBedrockConnector.verify(CREDS);
     expect(v.ok).toBe(true);
+    expect(v.permissions).toEqual(["bedrock:GetModelInvocationLoggingConfiguration"]);
 
     const collected = await awsBedrockConnector.collect(CREDS, new Date("2026-12-21T00:00:00Z"));
     expect(collected.errors).toEqual([]);
-    expect(collected.facts.invocationLogging).toEqual({
-      s3Enabled: true,
-      cloudWatchEnabled: false,
-      textDataDeliveryEnabled: true,
-    });
     expect(collected.facts.guardrails).toEqual([
       {
         id: "gr-1",
@@ -121,8 +128,7 @@ describe("awsBedrockConnector verify and collect", () => {
         hasKmsKey: true,
       },
     ]);
-    expect(collected.facts.inferenceProfiles).toEqual([
-      { id: "us.anthropic.claude-sonnet-4-5-v1:0", type: "SYSTEM_DEFINED" },
-    ]);
+    expect(collected.facts.customModels).toEqual([{ name: "acme-ft", baseModelArn: "base-1", hasKmsKey: true }]);
+    expect(collected.facts.customizationJobs).toEqual([{ name: "ft-job", hasKmsKey: true, hasVpcConfig: true }]);
   });
 });

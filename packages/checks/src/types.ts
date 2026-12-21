@@ -273,8 +273,9 @@ export interface AwsBedrockFacts {
     textDataDeliveryEnabled: boolean | null;
   };
   guardrails?: AwsBedrockGuardrailFact[];
-  customModels?: { name: string; baseModelArn: string | null; hasKmsKey: boolean }[];
-  customizationJobs?: { name: string; hasKmsKey: boolean; hasVpcConfig: boolean }[];
+  guardrailsUnreadableCount?: number;
+  customModels?: { name: string; baseModelArn: string | null; hasKmsKey: boolean | null }[];
+  customizationJobs?: { name: string; hasKmsKey: boolean | null; hasVpcConfig: boolean | null }[];
   inferenceProfiles?: { id: string; type: string | null }[];
   provisionedThroughputs?: { modelArn: string; status: string | null }[];
   collectedAt: string;
