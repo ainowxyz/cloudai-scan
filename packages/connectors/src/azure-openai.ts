@@ -91,19 +91,27 @@ function isOpenAIAccount(raw: any): boolean {
   return kind === "openai" || kind === "aiservices";
 }
 
+const HARM_CATEGORIES = ["hate", "sexual", "violence", "selfharm"] as const;
+
+function normFilterName(raw: unknown): string {
+  return String(raw ?? "")
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "");
+}
+
 function parseRaiPolicy(raw: any): AzureOpenAIRaiPolicyFact {
   const filters: any[] = Array.isArray(raw?.properties?.contentFilters) ? raw.properties.contentFilters : [];
   // Require both enabled and blocking so annotation-only filters do not count as enforced filtering.
   const enforced = filters.filter((f) => f?.enabled !== false && f?.blocking === true);
-  const hasContentFilters = enforced.some((f) => {
-    const name = String(f?.name ?? "").toLowerCase();
-    return name === "hate" || name === "sexual" || name === "violence" || name === "selfharm";
+  // Require all four harm categories to block on both Prompt and Completion.
+  const hasContentFilters = HARM_CATEGORIES.every((cat) => {
+    const matching = enforced.filter((f) => normFilterName(f?.name) === cat);
+    const hasPrompt = matching.some((f) => String(f?.source ?? "").toLowerCase() === "prompt");
+    const hasCompletion = matching.some((f) => String(f?.source ?? "").toLowerCase() === "completion");
+    return hasPrompt && hasCompletion;
   });
-  const hasJailbreakShield = enforced.some((f) => String(f?.name ?? "").toLowerCase() === "jailbreak");
-  const hasIndirectAttackShield = enforced.some((f) => {
-    const name = String(f?.name ?? "").toLowerCase();
-    return name === "indirect_attack" || name === "indirectattack";
-  });
+  const hasJailbreakShield = enforced.some((f) => normFilterName(f?.name) === "jailbreak");
+  const hasIndirectAttackShield = enforced.some((f) => normFilterName(f?.name) === "indirectattack");
   return { name: String(raw?.name ?? ""), hasContentFilters, hasJailbreakShield, hasIndirectAttackShield };
 }
 

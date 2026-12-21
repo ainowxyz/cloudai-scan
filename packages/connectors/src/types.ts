@@ -95,9 +95,11 @@ export function verifyFailure(providerName: string, err: unknown, refusedHint: (
 }
 
 /**
- * The only requests this package can send. Everything is a GET to one of three provider API hosts,
- * plus one POST: Cloudflare's GraphQL analytics endpoint, which is read-only but uses POST for queries.
- * A request outside this list throws before it leaves, so "used read-only" is enforced here, not just promised.
+ * The only requests this package can send. Everything is a GET to one of four provider API hosts
+ * (OpenAI, Anthropic, Cloudflare, Azure Resource Manager), plus two restricted POSTs: Cloudflare's
+ * read-only GraphQL analytics query and Microsoft Entra ID's client_credentials token exchange for
+ * management.azure.com. A request outside this list throws before it leaves, so "used read-only" is
+ * enforced here, not just promised.
  */
 const ALLOWED: { host: string; method: "GET" | "POST"; path: RegExp }[] = [
   { host: "api.openai.com", method: "GET", path: /^\/v1\/organization\// },

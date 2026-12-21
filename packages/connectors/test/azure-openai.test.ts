@@ -74,9 +74,16 @@ describe("azureOpenAIConnector verify and collect", () => {
                   name: "strict",
                   properties: {
                     contentFilters: [
-                      { name: "Hate", enabled: true, blocking: true },
-                      { name: "Jailbreak", enabled: true, blocking: true },
-                      { name: "IndirectAttack", enabled: true, blocking: true },
+                      { name: "Hate", source: "Prompt", enabled: true, blocking: true },
+                      { name: "Hate", source: "Completion", enabled: true, blocking: true },
+                      { name: "Sexual", source: "Prompt", enabled: true, blocking: true },
+                      { name: "Sexual", source: "Completion", enabled: true, blocking: true },
+                      { name: "Violence", source: "Prompt", enabled: true, blocking: true },
+                      { name: "Violence", source: "Completion", enabled: true, blocking: true },
+                      { name: "Selfharm", source: "Prompt", enabled: true, blocking: true },
+                      { name: "Selfharm", source: "Completion", enabled: true, blocking: true },
+                      { name: "Jailbreak", source: "Prompt", enabled: true, blocking: true },
+                      { name: "Indirect Attack", source: "Prompt", enabled: true, blocking: true },
                     ],
                   },
                 },
@@ -84,9 +91,27 @@ describe("azureOpenAIConnector verify and collect", () => {
                   name: "annotate-only",
                   properties: {
                     contentFilters: [
-                      { name: "Hate", enabled: true, blocking: false },
-                      { name: "Jailbreak", enabled: true, blocking: false },
-                      { name: "IndirectAttack", enabled: true, blocking: false },
+                      { name: "Hate", source: "Prompt", enabled: true, blocking: false },
+                      { name: "Hate", source: "Completion", enabled: true, blocking: false },
+                      { name: "Sexual", source: "Prompt", enabled: true, blocking: false },
+                      { name: "Sexual", source: "Completion", enabled: true, blocking: false },
+                      { name: "Violence", source: "Prompt", enabled: true, blocking: false },
+                      { name: "Violence", source: "Completion", enabled: true, blocking: false },
+                      { name: "Selfharm", source: "Prompt", enabled: true, blocking: false },
+                      { name: "Selfharm", source: "Completion", enabled: true, blocking: false },
+                      { name: "Jailbreak", source: "Prompt", enabled: true, blocking: false },
+                      { name: "Indirect Attack", source: "Prompt", enabled: true, blocking: false },
+                    ],
+                  },
+                },
+                {
+                  name: "partial-filters",
+                  properties: {
+                    contentFilters: [
+                      { name: "Hate", source: "Prompt", enabled: true, blocking: true },
+                      { name: "Sexual", source: "Prompt", enabled: true, blocking: true },
+                      { name: "Violence", source: "Prompt", enabled: true, blocking: true },
+                      { name: "Selfharm", source: "Prompt", enabled: true, blocking: true },
                     ],
                   },
                 },
@@ -144,6 +169,7 @@ describe("azureOpenAIConnector verify and collect", () => {
     expect(collected.facts.accounts?.[0]?.raiPolicies).toEqual([
       { name: "strict", hasContentFilters: true, hasJailbreakShield: true, hasIndirectAttackShield: true },
       { name: "annotate-only", hasContentFilters: false, hasJailbreakShield: false, hasIndirectAttackShield: false },
+      { name: "partial-filters", hasContentFilters: false, hasJailbreakShield: false, hasIndirectAttackShield: false },
     ]);
   });
 

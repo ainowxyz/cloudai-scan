@@ -70,7 +70,7 @@ node packages/cli/bin/cloudai-scan.mjs account
 
 Token scope (all read): **Account** Workers Scripts, AI Gateway, Account Analytics, Access: Apps and Policies. **Zone (all zones)** Zone, Workers Routes, Zone WAF, API Gateway, Bot Management. Anything the token cannot read shows up as *not readable* with the endpoint named.
 
-The connectors can only send `GET` requests to `api.openai.com/v1/organization`, `api.anthropic.com/v1/organizations` and `api.cloudflare.com/client/v4`, plus one read-only GraphQL analytics query. Any other request throws before it leaves (`assertReadOnly` in `packages/connectors/src/types.ts`), and credentials are redacted from error text.
+The connectors can only send `GET` requests to `api.openai.com/v1/organization`, `api.anthropic.com/v1/organizations`, `api.cloudflare.com/client/v4` and `management.azure.com` (CognitiveServices accounts, deployments, raiPolicies and diagnosticSettings), plus two restricted `POST`s: Cloudflare's read-only GraphQL analytics query and Microsoft Entra ID's `client_credentials` token exchange for `management.azure.com`. Any other request throws before it leaves (`assertReadOnly` in `packages/connectors/src/types.ts`), and credentials are redacted from error text.
 
 ## CI
 

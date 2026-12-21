@@ -32,7 +32,6 @@ describe("Azure OpenAI checks (AZO-001..AZO-006)", () => {
     // Tessl 5004005250: AZO checks must be recognized by buildAnswers CATALOGUE
     const built = buildAnswers({
       providers: ["azure-openai"],
-      accountCount: 1,
       results: results.map((r) => ({ checkId: r.id, provider: r.provider, status: r.status, summary: r.summary, observed: r.observed, table: r.table })),
       statements: [],
     });
