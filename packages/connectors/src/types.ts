@@ -99,11 +99,16 @@ export function verifyFailure(providerName: string, err: unknown, refusedHint: (
  * plus one POST: Cloudflare's GraphQL analytics endpoint, which is read-only but uses POST for queries.
  * A request outside this list throws before it leaves, so "used read-only" is enforced here, not just promised.
  */
-const ALLOWED: { host: string; method: "GET" | "POST"; path: RegExp }[] = [
+const ALLOWED: { host?: string; hostPattern?: RegExp; method: "GET" | "POST"; path: RegExp }[] = [
   { host: "api.openai.com", method: "GET", path: /^\/v1\/organization\// },
   { host: "api.anthropic.com", method: "GET", path: /^\/v1\/organizations\// },
   { host: "api.cloudflare.com", method: "GET", path: /^\/client\/v4\/(accounts|zones|user\/tokens\/verify)(\/|\?|$)/ },
   { host: "api.cloudflare.com", method: "POST", path: /^\/client\/v4\/graphql$/ },
+  {
+    hostPattern: /^bedrock\.[a-z]{2}(?:-[a-z]+)+-\d+\.amazonaws\.com$/,
+    method: "GET",
+    path: /^\/(logging\/modelinvocations|guardrails(?:\/[^/?#]+)?|custom-models|model-customization-jobs|inference-profiles|provisioned-model-throughputs)$/,
+  },
 ];
 
 export function assertReadOnly(url: string, method = "GET"): void {
@@ -114,7 +119,9 @@ export function assertReadOnly(url: string, method = "GET"): void {
     throw new Error("Blocked request: not a valid URL.");
   }
   const m = method.toUpperCase();
-  const ok = u.protocol === "https:" && ALLOWED.some((a) => a.host === u.hostname && a.method === m && a.path.test(u.pathname));
+  const ok =
+    u.protocol === "https:" &&
+    ALLOWED.some((a) => (a.host ? a.host === u.hostname : Boolean(a.hostPattern?.test(u.hostname))) && a.method === m && a.path.test(u.pathname));
   if (!ok) throw new Error(`Blocked request: ${m} ${u.hostname}${u.pathname} is not on the read-only allow-list.`);
   if (m === "POST" && u.hostname === "api.cloudflare.com" && u.search !== "") throw new Error("Blocked request: unexpected query string.");
 }
@@ -131,7 +138,7 @@ function assertQueryOnly(body: unknown): void {
   if (!/^\s*query\b/.test(query) || /\bmutation\b/.test(query)) throw new Error("Blocked request: only GraphQL queries are allowed.");
 }
 
-const SECRET_SHAPES = /\b(sk-[A-Za-z0-9_*.-]{6,}|sk-ant-[A-Za-z0-9_*.-]{6,}|Bearer\s+[A-Za-z0-9._~+/-]{8,}=*)/g;
+const SECRET_SHAPES = /\b(sk-[A-Za-z0-9_*.-]{6,}|sk-ant-[A-Za-z0-9_*.-]{6,}|Bearer\s+[A-Za-z0-9._~+/-]{8,}=*|(?:AKIA|ASIA)[A-Z0-9]{16}|Signature=[a-f0-9]{32,})/g;
 
 /** Removes anything that looks like a credential from text that will be stored or shown. */
 export function redact(text: string, secret?: string): string {
