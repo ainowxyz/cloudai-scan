@@ -25,9 +25,12 @@ function encodeRfc3986(str: string): string {
 }
 
 function canonicalUri(pathname: string): string {
+  // Non-S3 AWS services (including Bedrock) require SigV4 double URI-encoding of path segments:
+  // URL.pathname is already wire-encoded (e.g. %3A in an ARN), so encoding each segment once more
+  // produces %253A in the canonical request.
   return pathname
     .split("/")
-    .map((seg) => encodeRfc3986(decodeURIComponent(seg)))
+    .map((seg) => encodeRfc3986(seg))
     .join("/");
 }
 

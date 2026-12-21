@@ -36,7 +36,6 @@ describe("AWS Bedrock checks (BDK-001..BDK-006)", () => {
     // Tessl 5004036297: BDK checks must be recognized by buildAnswers CATALOGUE
     const built = buildAnswers({
       providers: ["aws-bedrock"],
-      accountCount: 1,
       results: results.map((r) => ({ checkId: r.id, provider: r.provider, status: r.status, summary: r.summary, observed: r.observed, table: r.table })),
       statements: [],
     });

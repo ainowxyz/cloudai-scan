@@ -70,19 +70,51 @@ async function bedrockListAll<T>(
   throw incompleteList(path.split("?")[0]!);
 }
 
+function isSideActive(enabled: unknown, action: unknown, fallbackAction = "BLOCK"): boolean {
+  if (enabled === false) return false;
+  const resolved = typeof action === "string" && action.trim().length > 0 ? action : fallbackAction;
+  return resolved.toUpperCase() !== "NONE";
+}
+
+function isContentFilterActive(f: any): boolean {
+  const inputActive =
+    typeof f?.inputStrength === "string" &&
+    f.inputStrength.toUpperCase() !== "NONE" &&
+    isSideActive(f?.inputEnabled, f?.inputAction);
+  const outputActive =
+    typeof f?.outputStrength === "string" &&
+    f.outputStrength.toUpperCase() !== "NONE" &&
+    isSideActive(f?.outputEnabled, f?.outputAction);
+  return inputActive || outputActive;
+}
+
+function isTopicActive(t: any): boolean {
+  return isSideActive(t?.inputEnabled, t?.inputAction) || isSideActive(t?.outputEnabled, t?.outputAction);
+}
+
+function isSensitiveItemActive(item: any): boolean {
+  const topAction = typeof item?.action === "string" && item.action.trim().length > 0 ? item.action : "BLOCK";
+  if (topAction.toUpperCase() === "NONE") return false;
+  return (
+    isSideActive(item?.inputEnabled, item?.inputAction, topAction) ||
+    isSideActive(item?.outputEnabled, item?.outputAction, topAction)
+  );
+}
+
 function parseGuardrailDetail(detail: any, fallbackId: string, fallbackName: string): AwsBedrockGuardrailFact {
   const filters: any[] = Array.isArray(detail?.contentPolicy?.filters) ? detail.contentPolicy.filters : [];
-  const activeFilters = filters.filter(
-    (f) =>
-      (typeof f?.inputStrength === "string" && f.inputStrength !== "NONE") ||
-      (typeof f?.outputStrength === "string" && f.outputStrength !== "NONE"),
-  );
+  const activeFilters = filters.filter(isContentFilterActive);
   const hasContentFilter = activeFilters.length > 0;
   const hasPromptAttackFilter = activeFilters.some((f) => String(f?.type ?? "").toUpperCase() === "PROMPT_ATTACK");
-  const hasTopicPolicy = Array.isArray(detail?.topicPolicy?.topics) && detail.topicPolicy.topics.length > 0;
-  const hasSensitiveInfoFilter =
-    (Array.isArray(detail?.sensitiveInformationPolicy?.piiEntities) && detail.sensitiveInformationPolicy.piiEntities.length > 0) ||
-    (Array.isArray(detail?.sensitiveInformationPolicy?.regexes) && detail.sensitiveInformationPolicy.regexes.length > 0);
+  const topics: any[] = Array.isArray(detail?.topicPolicy?.topics) ? detail.topicPolicy.topics : [];
+  const hasTopicPolicy = topics.some(isTopicActive);
+  const piiEntities: any[] = Array.isArray(detail?.sensitiveInformationPolicy?.piiEntities)
+    ? detail.sensitiveInformationPolicy.piiEntities
+    : [];
+  const regexes: any[] = Array.isArray(detail?.sensitiveInformationPolicy?.regexes)
+    ? detail.sensitiveInformationPolicy.regexes
+    : [];
+  const hasSensitiveInfoFilter = piiEntities.some(isSensitiveItemActive) || regexes.some(isSensitiveItemActive);
   const hasKmsKey = typeof detail?.kmsKeyArn === "string" && detail.kmsKeyArn.trim().length > 0;
   return {
     id: String(detail?.guardrailId ?? fallbackId),

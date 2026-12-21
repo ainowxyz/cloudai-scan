@@ -95,7 +95,8 @@ export function verifyFailure(providerName: string, err: unknown, refusedHint: (
 }
 
 /**
- * The only requests this package can send. Everything is a GET to one of three provider API hosts,
+ * The only requests this package can send. Everything is a GET to one of four provider API hosts
+ * (OpenAI, Anthropic, Cloudflare, and AWS Bedrock control plane `bedrock.<region>.amazonaws.com`),
  * plus one POST: Cloudflare's GraphQL analytics endpoint, which is read-only but uses POST for queries.
  * A request outside this list throws before it leaves, so "used read-only" is enforced here, not just promised.
  */
