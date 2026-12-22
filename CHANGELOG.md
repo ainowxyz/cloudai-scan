@@ -6,6 +6,7 @@ Rules version 2026.12.5. Results can change for WRK-004, ZONE-001 and ZONE-002.
 
 - WRK-004 compares Access applications with what a route actually serves. A `*.example.com/*` route is no longer covered by an application for `example.com` alone: it passed and is now Needs review. An application for `*.example.com` now covers that route, and hostnames one level under it (both were Needs review). A `*example.com/*` route needs applications for both `example.com` and `*.example.com`.
 - ZONE-001 and ZONE-002 count only rules that block or challenge (`block`, `challenge`, `js_challenge`, `managed_challenge`). A rate limiting rule that only logs, and a custom rule that only skips or logs, passed them before.
+- Cloudflare account: every page of the API Shield operations list is read. Only the first 50 were, so ZONE-001 could not settle on a zone whose labelled endpoint came later. A list that cannot be read in full is recorded as an error.
 - Connectors: a request that fails for a passing reason (408, 425, 429, 5xx, a broken connection or a timeout) is sent again, at most twice more, after 1 and then 2 seconds, or after as long as Retry-After asks, up to 30 seconds. A timeout is retried once. Before, one rate limit left the values behind that endpoint Not readable. Checking a credential sends the same requests, so with a provider that does not answer it can now take about a minute instead of 30 seconds.
 
 ## 0.2.7 — 2026-12-12

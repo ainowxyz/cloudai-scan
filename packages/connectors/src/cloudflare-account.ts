@@ -111,8 +111,9 @@ export const cloudflareAccountConnector: Connector<"cloudflare-account"> = {
         let llmOperations: ZoneFact["llmOperations"] = llmOperationCount === 0 ? [] : undefined;
         if (llmOperationCount && llmOperationCount > 0) {
           // The operations list does not document a label field. If it carries one, use it; otherwise the list stays unread.
-          const ops = await attempt(`GET /zones/${z.id}/api_gateway/operations`, () => getJson<CfList<any>>(`${API}/zones/${z.id}/api_gateway/operations?per_page=50`, headers));
-          const labelled = (ops?.result ?? []).filter(hasLlmLabel).map((o: any) => ({ method: String(o.method), host: String(o.host), endpoint: String(o.endpoint) }));
+          // Every page, 50 at most each: an Enterprise zone can save 10,000 operations. A list not read in full is an error.
+          const ops = await attempt(`GET /zones/${z.id}/api_gateway/operations`, () => cloudflareListAll<any>(`${API}/zones/${z.id}/api_gateway/operations`, headers, 50, 200));
+          const labelled = (ops ?? []).filter(hasLlmLabel).map((o: any) => ({ method: String(o.method), host: String(o.host), endpoint: String(o.endpoint) }));
           if (labelled.length === llmOperationCount) llmOperations = labelled;
         }
         // A 404 on a ruleset entrypoint means "no rules yet", which is readable and empty.

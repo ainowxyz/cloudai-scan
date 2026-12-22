@@ -456,6 +456,41 @@ describe("cloudflare account connector", () => {
     }
   });
 
+  it("reads every page of the operations list, up to the 10,000 a zone can save, and records a list it could not read in full", async () => {
+    const collect = async (pages: number, refused?: number) => {
+      const calls = mockFetch((url) => {
+        if (url.includes("/workers/")) return { body: { success: true, result: [] } };
+        if (url.includes("/api_gateway/labels/managed/cf-llm")) return { body: { success: true, result: { name: "cf-llm", mapped_resources: { operations: 1 } } } };
+        if (url.includes("/api_gateway/operations")) {
+          const page = Number(new URL(url).searchParams.get("page") ?? 1);
+          if (page === refused) return { status: 403, body: { errors: [{ message: "forbidden" }] } };
+          // The labelled operation is the last one of the list.
+          return { body: { success: true, result: [{ method: "POST", host: "app.example.com", endpoint: `/api/${page}`, labels: page === pages ? ["cf-llm"] : [] }], result_info: { page, per_page: 50, total_pages: pages } } };
+        }
+        if (url.includes("/rulesets/")) return { status: 404, body: { errors: [{ message: "not found" }] } };
+        if (url.includes("/bot_management")) return { body: { success: true, result: { fight_mode: false } } };
+        if (url.includes("/zones?")) return { body: { success: true, result: [{ id: "z1", name: "example.com" }] } };
+        if (url.includes("/access/apps")) return { body: { success: true, result: [] } };
+        return undefined;
+      });
+      const r = await cloudflareAccountConnector.collect({ secret: "cf-token-value", accountId: "acct" }, NOW);
+      return { ...r, asked: calls.filter((c) => c.url.includes("/api_gateway/operations")) };
+    };
+
+    for (const pages of [3, 200]) {
+      const whole = await collect(pages);
+      expect(whole.facts.zones![0]!.llmOperations).toEqual([{ method: "POST", host: "app.example.com", endpoint: `/api/${pages}` }]);
+      expect(whole.asked).toHaveLength(pages);
+      expect(whole.asked[0]!.url).toContain("page=1&per_page=50");
+      expect(whole.errors).toEqual([]);
+    }
+
+    for (const part of [await collect(3, 2), await collect(201)]) {
+      expect(part.facts.zones![0]!.llmOperations).toBeUndefined();
+      expect(part.errors.map((e) => e.endpoint)).toEqual(["GET /zones/z1/api_gateway/operations"]);
+    }
+  });
+
   it("leaves the LLM endpoint count unread when the label request fails, and never sends an unsupported parameter", async () => {
     const calls = mockFetch((url) => {
       if (url.includes("/workers/scripts")) return { body: { success: true, result: [] } };
