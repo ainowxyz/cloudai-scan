@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Connectors: a request that fails for a passing reason (408, 425, 429, 5xx, a broken connection or a timeout) is sent again, at most twice more, after 1 and then 2 seconds, or after as long as Retry-After asks, up to 30 seconds. A timeout is retried once. Before, one rate limit left the values behind that endpoint Not readable. Checking a credential sends the same requests, so with a provider that does not answer it can now take about a minute instead of 30 seconds.
+
 ## 0.2.7 — 2026-12-12
 
 Rules version 2026.12.1. Corrections from checking live accounts and from review. Rule outcomes change for WRK-003, WRK-004, ZONE-001 and ZONE-002; AIG-005 keeps its outcomes and changes its wording.

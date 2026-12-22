@@ -72,10 +72,13 @@ export interface Connector<P extends Provider> {
 export class ProviderHttpError extends Error {
   endpoint: string;
   status: number;
-  constructor(endpoint: string, status: number, message: string) {
+  /** How long the provider asked us to wait (Retry-After), when it did. */
+  retryAfterMs?: number;
+  constructor(endpoint: string, status: number, message: string, retryAfterMs?: number) {
     super(message);
     this.endpoint = endpoint;
     this.status = status;
+    this.retryAfterMs = retryAfterMs;
   }
 }
 
@@ -171,12 +174,53 @@ export function redact(text: string, secret?: string): string {
   return out.replace(SECRET_SHAPES, "[redacted]");
 }
 
-/** How long one request may take, from sending it to the end of its body. */
+/** How long one try of a request may take, from sending it to the end of its body. */
 export const REQUEST_TIMEOUT_MS = 30_000;
+
+/** The waits before a request that failed for a passing reason is sent again: two more tries at most. */
+const RETRY_DELAYS_MS = [1_000, 2_000];
+/** A provider that asks for a longer wait than this is not waited for. */
+const MAX_RETRY_AFTER_MS = 30_000;
+
+/** Retry-After, given in seconds or as an HTTP date. */
+function retryAfterMs(value: string | null): number | undefined {
+  if (!value) return undefined;
+  const seconds = Number(value);
+  const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(value) - Date.now();
+  return Number.isNaN(ms) ? undefined : Math.max(0, ms);
+}
+
+/** How long to wait before sending a request again, or undefined when its failure is to be reported as it is. */
+function retryDelay(err: unknown, attempt: number): number | undefined {
+  const backoff = RETRY_DELAYS_MS[attempt];
+  if (backoff === undefined) return undefined;
+  // No HTTP answer: the connection failed or broke off (a TypeError in Node, a plain Error in Workers). A body that
+  // is not JSON did arrive, so it is not asked for again.
+  if (!(err instanceof ProviderHttpError)) return err instanceof SyntaxError ? undefined : backoff;
+  // Status 0 is our own deadline. A request that hangs gets one more try only: each one costs the whole deadline.
+  if (err.status === 0) return attempt === 0 ? backoff : undefined;
+  if (!TRY_LATER.has(err.status) && err.status < 500) return undefined;
+  const asked = err.retryAfterMs ?? 0;
+  return asked > MAX_RETRY_AFTER_MS ? undefined : Math.max(backoff, asked);
+}
+
+/** Resolves after `ms`, or at once when the caller cancels. */
+function pause(ms: number, signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
 
 /**
  * fetch wrapper: JSON in/out, allow-listed and read-only, never logs headers, maps non-2xx to ProviderHttpError with redacted text.
- * The response and its body must both arrive within `timeoutMs`; a request that takes longer fails like any other unreadable endpoint.
+ * The response and its body must both arrive within `timeoutMs`. A rate limit, a server error, a broken connection or
+ * a timeout is tried again after a short wait (see retryDelay); what still fails is an unreadable endpoint like any other.
  */
 export async function getJson<T>(url: string, headers: Record<string, string>, init?: RequestInit, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
   const method = (init?.method ?? "GET").toUpperCase();
@@ -188,36 +232,48 @@ export async function getJson<T>(url: string, headers: Record<string, string>, i
   }
   const secret = (headers.authorization ?? headers["x-api-key"] ?? "").replace(/^Bearer\s+/i, "");
   const endpoint = redact(url.split("?")[0]!, secret);
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  // The race settles even when fetch or the body ignores the abort signal.
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      controller.abort();
-      reject(new ProviderHttpError(endpoint, 0, `No complete response within ${timeoutMs / 1000} seconds.`));
-    }, timeoutMs);
-  });
-  // The caller's signal still cancels, whether it was aborted before this call or later.
-  if (init?.signal?.aborted) controller.abort(init.signal.reason);
-  else init?.signal?.addEventListener("abort", () => controller.abort(init.signal?.reason), { once: true });
-  const request = async (): Promise<T> => {
-    const res = await fetch(url, { ...init, method, signal: controller.signal, redirect: "manual", headers: { accept: "application/json", ...headers, ...(init?.headers as Record<string, string> | undefined) } });
-    if (!res.ok) {
-      let msg = res.statusText;
-      try {
-        const body = (await res.json()) as any;
-        msg = body?.error?.message ?? body?.errors?.[0]?.message ?? body?.message ?? msg;
-      } catch {
-        /* ignore */
+  const send = async (): Promise<T> => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // The race settles even when fetch or the body ignores the abort signal.
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new ProviderHttpError(endpoint, 0, `No complete response within ${timeoutMs / 1000} seconds.`));
+      }, timeoutMs);
+    });
+    // The caller's signal still cancels, whether it was aborted before this call or later.
+    if (init?.signal?.aborted) controller.abort(init.signal.reason);
+    else init?.signal?.addEventListener("abort", () => controller.abort(init.signal?.reason), { once: true });
+    const request = async (): Promise<T> => {
+      const res = await fetch(url, { ...init, method, signal: controller.signal, redirect: "manual", headers: { accept: "application/json", ...headers, ...(init?.headers as Record<string, string> | undefined) } });
+      if (!res.ok) {
+        let msg = res.statusText;
+        try {
+          const body = (await res.json()) as any;
+          msg = body?.error?.message ?? body?.errors?.[0]?.message ?? body?.message ?? msg;
+        } catch {
+          /* ignore */
+        }
+        throw new ProviderHttpError(endpoint, res.status, redact(String(msg), secret).slice(0, 300), retryAfterMs(res.headers.get("retry-after")));
       }
-      throw new ProviderHttpError(endpoint, res.status, redact(String(msg), secret).slice(0, 300));
+      return (await res.json()) as T;
+    };
+    try {
+      return await Promise.race([request(), deadline]);
+    } finally {
+      clearTimeout(timer);
     }
-    return (await res.json()) as T;
   };
-  try {
-    return await Promise.race([request(), deadline]);
-  } finally {
-    clearTimeout(timer);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await send();
+    } catch (e) {
+      const wait = init?.signal?.aborted ? undefined : retryDelay(e, attempt);
+      if (wait === undefined) throw e;
+      await pause(wait, init?.signal);
+      if (init?.signal?.aborted) throw e;
+    }
   }
 }
 

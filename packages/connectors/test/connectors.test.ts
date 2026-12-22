@@ -17,6 +17,18 @@ function mockFetch(handler: Handler) {
 
 afterEach(() => vi.unstubAllGlobals());
 
+/** Runs `call` with the waits between retries skipped. */
+async function withoutWaiting<T>(call: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers();
+  try {
+    const pending = call();
+    await vi.runAllTimersAsync();
+    return await pending;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 const NOW = new Date("2026-11-03T00:00:00Z");
 
 describe("read-only allow-list", () => {
@@ -61,10 +73,10 @@ describe("request deadline", () => {
       });
       const pending = getJson("https://api.openai.com/v1/organization/users", { authorization: "Bearer sk-admin-test" }, undefined, 1000);
       const settled = expect(pending).rejects.toThrow(/No complete response within 1 seconds/);
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(3000);
       await settled;
       const run = openaiConnector.collect({ secret: "sk-admin-test" }, NOW);
-      await vi.advanceTimersByTimeAsync(31_000);
+      await vi.advanceTimersByTimeAsync(62_000);
       const r = await run;
       expect(r.facts.users).toBeUndefined();
       expect(r.errors.find((e) => e.endpoint === "GET /users")?.message).toMatch(/No complete response/);
@@ -300,7 +312,7 @@ describe("what a failed verify says about the credential", () => {
     for (const status of [408, 429, 500, 502, 503, 529])
       it(`${name}: ${status} says nothing about the credential`, async () => {
         mockFetch(() => ({ status, body: { error: { message: "later" } } }));
-        const v = await connector.verify(creds);
+        const v = await withoutWaiting(() => connector.verify(creds));
         expect(v).toMatchObject({ ok: false, reason: "unavailable" });
         expect(v.error).toContain(`it returned ${status}`);
         expect(v.error).not.toMatch(/reject|lacks|cannot read/i);
@@ -310,7 +322,7 @@ describe("what a failed verify says about the credential", () => {
       vi.stubGlobal("fetch", async () => {
         throw new TypeError("fetch failed");
       });
-      expect(await connector.verify(creds)).toMatchObject({ ok: false, reason: "unavailable" });
+      expect(await withoutWaiting(() => connector.verify(creds))).toMatchObject({ ok: false, reason: "unavailable" });
       vi.stubGlobal("fetch", async () => new Response("<html>gateway</html>", { status: 200 }));
       expect(await connector.verify(creds)).toMatchObject({ ok: false, reason: "unavailable" });
     });
@@ -320,7 +332,7 @@ describe("what a failed verify says about the credential", () => {
       try {
         vi.stubGlobal("fetch", () => new Promise(() => undefined));
         const pending = connector.verify(creds);
-        await vi.advanceTimersByTimeAsync(31_000);
+        await vi.advanceTimersByTimeAsync(62_000);
         expect(await pending).toMatchObject({ ok: false, reason: "unavailable" });
       } finally {
         vi.useRealTimers();
