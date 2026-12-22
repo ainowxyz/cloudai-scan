@@ -39,8 +39,9 @@ export const GATEWAY_HOSTS = ["gateway.ai.cloudflare.com", "/ai-gateway/", "ai-g
 const AI_SDK_PROVIDERS = [
   "alibaba", "amazon-bedrock", "anthropic", "anthropic-aws", "assemblyai", "azure", "baseten", "black-forest-labs", "bytedance", "cartesia",
   "cerebras", "cohere", "deepgram", "deepinfra", "deepseek", "elevenlabs", "fal", "fireworks", "fish-audio", "gladia", "gmicloud", "google",
-  "google-vertex", "groq", "huggingface", "hume", "klingai", "lmnt", "luma", "minimax", "mistral", "moonshotai", "openai", "perplexity",
-  "prodia", "quiverai", "replicate", "revai", "togetherai", "vercel", "voyage", "xai", "zai",
+  "google-vertex", "groq", "heygen", "huggingface", "hume", "inworld", "klingai", "liquid", "lmnt", "luma", "meta", "minimax", "mistral",
+  "moonshotai", "openai", "parallel", "perplexity", "prodia", "quiverai", "replicate", "revai", "scaledown", "subquadratic", "tencent", "togetherai",
+  "topaz", "typesafe-ai", "vercel", "voyage", "xai", "zai",
 ];
 
 /** SDK packages that call providers directly unless configured with a gateway base URL. */
