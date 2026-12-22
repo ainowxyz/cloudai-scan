@@ -145,14 +145,15 @@ describe("AWS Bedrock checks (BDK-001..BDK-006)", () => {
       `1 provisioned throughput on ${titan} in us-east-1`,
       `2 application inference profiles on ${haiku} in us-east-1`,
     ]);
+    // Each row name is different: a page that lists them keys the rows by name.
     expect(res.table).toEqual({
-      subject: "Foundation model",
-      columns: ["Kind", "Count", "Region"],
+      subject: "Resource",
+      columns: ["Count", "Region"],
       rows: [
-        { name: titan, values: ["Custom model", "1", "us-east-1"] },
-        { name: "Not named", values: ["Custom model", "1", "us-east-1"] },
-        { name: titan, values: ["Provisioned throughput", "1", "us-east-1"] },
-        { name: haiku, values: ["Application inference profile", "2", "us-east-1"] },
+        { name: `Custom model on ${titan}`, values: ["1", "us-east-1"] },
+        { name: "Custom model, foundation model not shown", values: ["1", "us-east-1"] },
+        { name: `Provisioned throughput on ${titan}`, values: ["1", "us-east-1"] },
+        { name: `Application inference profile on ${haiku}`, values: ["2", "us-east-1"] },
       ],
     });
     for (const own_ of ["contoso-claims", "contoso-pt", "contoso-finetune", "123456789012"]) expect(res.evidence.join(" ")).toContain(own_);

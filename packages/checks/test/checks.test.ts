@@ -153,13 +153,27 @@ describe("openai", () => {
       modelsUsed30d: used,
       projects: [project({ rateLimits: [{ model: used[0]!, maxRequestsPer1Minute: 1 }, { model: used[1]!, maxRequestsPer1Minute: 3 }] })],
     });
+    // Two fine-tunes of one base model share a published name, so the list says there are two.
     expect(status(f, "OAI-010").summary).toBe("2 models used in the last 30 days.");
-    expect(status(f, "OAI-010").observed).toEqual(["Models called in the last 30 days: gpt-4o-mini-2024-07-18 (fine-tuned)"]);
-    expect(status(f, "OAI-009").observed).toEqual(["gpt-4o-mini-2024-07-18 (fine-tuned): 1 to 3 requests per minute"]);
+    expect(status(f, "OAI-010").observed).toEqual(["Models called in the last 30 days: 2 × gpt-4o-mini-2024-07-18 (fine-tuned)"]);
+    expect(status(f, "OAI-009").summary).toBe("Read the rate limits for 2 models used in the last 30 days.");
+    expect(status(f, "OAI-009").observed).toEqual(["2 × gpt-4o-mini-2024-07-18 (fine-tuned): 1 to 3 requests per minute"]);
     for (const id of ["OAI-009", "OAI-010"]) {
       const r = status(f, id);
       expect(JSON.stringify([r.summary, r.observed, r.table]), id).not.toMatch(/contoso|northwind/);
+      expect(r.evidence, id).toEqual(used);
     }
+  });
+
+  it("lists rate limits only for the fine-tunes that were called", () => {
+    const called = "ft:gpt-4o-mini-2024-07-18:northwind:contoso-claims:9Aa";
+    const idle = "ft:gpt-4o-mini-2024-07-18:northwind:contoso-old:9Cc";
+    const f = openai({
+      modelsUsed30d: [called],
+      projects: [project({ rateLimits: [{ model: called, maxRequestsPer1Minute: 2 }, { model: idle, maxRequestsPer1Minute: 500 }] })],
+    });
+    expect(status(f, "OAI-009").observed).toEqual(["gpt-4o-mini-2024-07-18 (fine-tuned): 2 requests per minute"]);
+    expect(status(f, "OAI-009").evidence).toEqual([called]);
   });
 
   it("OpenAI saying no limit and no model permissions exist is a fail, not an unreadable setting", () => {
@@ -223,9 +237,16 @@ describe("ai gateway", () => {
     expect(scoreResults(runChecks("cloudflare-ai-gateway", f)).score).toBeLessThan(30);
   });
 
-  it("lists a fine-tuned model in gateway traffic by its base model", () => {
-    const f: AIGatewayFacts = { usage30d: [{ gateway: "default", provider: "openai", model: "ft:gpt-4o:northwind:contoso:9Aa", requests: 1 }], collectedAt: NOW };
-    expect(by(f, "AIG-007").observed[1]).toBe("Models in gateway traffic, last 30 days: openai/gpt-4o (fine-tuned)");
+  it("lists a fine-tuned model in gateway traffic by its base model, and keeps the full ID in evidence", () => {
+    const use = (gateway: string, model: string) => ({ gateway, provider: "openai", model, requests: 1 });
+    const one = "ft:gpt-4o:northwind:contoso:9Aa";
+    const two = "ft:gpt-4o:northwind:contoso-support:9Bb";
+    const f: AIGatewayFacts = { usage30d: [use("default", one), use("staging", one), use("default", two)], collectedAt: NOW };
+    const r = by(f, "AIG-007");
+    expect(r.summary).toBe("1 provider and 2 models seen in gateway traffic in the last 30 days.");
+    expect(r.observed[1]).toBe("Models in gateway traffic, last 30 days: 2 × openai/gpt-4o (fine-tuned)");
+    expect(r.evidence).toEqual([`openai/${one}`, `openai/${two}`]);
+    expect(JSON.stringify([r.summary, r.observed])).not.toMatch(/contoso|northwind/);
   });
 
   it("publishes the rate limit value", () => {

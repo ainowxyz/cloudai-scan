@@ -263,10 +263,11 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
           ...listed.map((g) => `${pluralise(g.count, g.kind.toLowerCase())}${g.model ? ` on ${g.model}` : ""} in ${f.region}`),
           ...(missingCategories.length > 0 ? [`Not readable: ${missingCategories.join(", ")}`] : []),
         ],
+        // The row name carries the kind as well as the model, so that no two rows have the same name.
         table: {
-          subject: "Foundation model",
-          columns: ["Kind", "Count", "Region"],
-          rows: listed.map((g) => ({ name: g.model ?? "Not named", values: [g.kind, String(g.count), f.region] })),
+          subject: "Resource",
+          columns: ["Count", "Region"],
+          rows: listed.map((g) => ({ name: g.model ? `${g.kind} on ${g.model}` : `${g.kind}, foundation model not shown`, values: [String(g.count), f.region] })),
         },
       };
     },

@@ -51,6 +51,21 @@ export function publicModelName(name: string): string {
   return base === undefined ? name : `${base} (fine-tuned)`.trim();
 }
 
+/** Items under the line published for them, in the order first seen. Several fine-tunes of one base model share a line. */
+export function groupByLine<T>(items: T[], line: (item: T) => string): [string, T[]][] {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const key = line(item);
+    groups.set(key, [...(groups.get(key) ?? []), item]);
+  }
+  return [...groups];
+}
+
+/** "2 × name" when one line stands for more than one thing, so that the lines add up to the count given beside them. */
+export function counted(name: string, n: number): string {
+  return n > 1 ? `${n} × ${name}` : name;
+}
+
 /** Counts values: tally(["a","b","a"]) -> "2 × a, 1 × b" */
 export function tally(values: string[]): string {
   const counts = new Map<string, number>();

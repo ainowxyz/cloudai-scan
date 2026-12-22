@@ -119,4 +119,24 @@ describe("Azure OpenAI checks (AZO-001..AZO-006)", () => {
     expect(res.table?.rows).toEqual([{ name: "gpt-4o-mini-2024-07-18 (fine-tuned)", values: ["Standard", "uksouth"] }]);
     expect(res.evidence).toEqual([`aoai-prod/claims: ${ft}`]);
   });
+
+  it("AZO-006 says how many deployments share one line", () => {
+    const deployment = (name: string, modelName: string) => ({ name, modelName, modelVersion: "1", skuName: "Standard", raiPolicyName: null });
+    const res = byId({
+      accounts: [
+        {
+          ...passingAccount,
+          deployments: [
+            deployment("claims", "gpt-4o-mini-2024-07-18.ft-0a1b2c3d4e5f-contoso-claims"),
+            deployment("support", "gpt-4o-mini-2024-07-18.ft-6a7b8c9d0e1f-contoso-support"),
+          ],
+        },
+      ],
+      collectedAt: "2026-12-21T00:00:00Z",
+    }).get("AZO-006")!;
+    expect(res.summary).toContain("2 model deployments");
+    expect(res.observed).toEqual(["2 × gpt-4o-mini-2024-07-18 (fine-tuned) (Standard, uksouth)"]);
+    expect(res.table?.rows).toEqual([{ name: "2 × gpt-4o-mini-2024-07-18 (fine-tuned)", values: ["Standard", "uksouth"] }]);
+    expect(res.evidence).toHaveLength(2);
+  });
 });
