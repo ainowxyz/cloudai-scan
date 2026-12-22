@@ -15,6 +15,7 @@ Options:
   --json                              JSON output
   --fail-on <high|medium|low|none>    Exit 1 when a failing check is at least this severe (default: high)
   --only-gateway                      Account mode: only AI Gateway checks
+  --skip-gateway                      Account mode: everything but the AI Gateway checks
   --token <t> --account <id>          Credentials for account mode
 
 Exit codes:
@@ -22,10 +23,11 @@ Exit codes:
   1  a failing check at or above --fail-on. This comes before 2, so another part may not have been read.
   2  the scan could not run, or in account mode no check could be settled for the AI Gateway or the account
      inventory (token rejected or missing permissions). --fail-on does not change this. For a token that only
-     reads AI Gateway, add --only-gateway.
+     reads AI Gateway, add --only-gateway; for one that cannot read it, add --skip-gateway.
 
 Token scope for account mode (read-only):
   Account: Workers Scripts Read, AI Gateway Read, Account Analytics Read, Access: Apps and Policies Read
+    (with --skip-gateway, AI Gateway Read and Account Analytics Read are not needed)
   Zone (all zones): Zone Read, Workers Routes Read, Zone WAF Read, API Gateway Read, Bot Management Read
 
 Nothing is uploaded anywhere. Credentials are used only against api.cloudflare.com.
@@ -81,15 +83,27 @@ export async function main(argv: string[]): Promise<number> {
       return 2;
     }
     const creds = { secret, accountId };
-    const gw = await cloudflareAiGatewayConnector.verify(creds);
-    const c = await cloudflareAiGatewayConnector.collect(creds);
-    // The gateway verify asks about a user token and refuses an account-owned one, so gateways that were read still count.
-    if (gw.ok || c.facts.gateways) {
-      sections.push({ title: `AI Gateway (${c.facts.gateways?.length ?? "unreadable"} gateways)`, results: runChecks("cloudflare-ai-gateway", c.facts), errors: c.errors });
-    } else {
-      sections.push({ title: "AI Gateway", results: [], errors: [{ endpoint: "verify", status: 0, message: gw.error ?? "not readable" }] });
+    const onlyGateway = argv.includes("--only-gateway");
+    const skipGateway = argv.includes("--skip-gateway");
+    if (onlyGateway && skipGateway) {
+      process.stderr.write("Use --only-gateway or --skip-gateway, not both.\n");
+      return 2;
     }
-    if (!argv.includes("--only-gateway")) {
+    if (skipGateway) {
+      // Said out loud: the report has no AI Gateway section, and a clean run must not read as covering it.
+      process.stderr.write("AI Gateway was not scanned (--skip-gateway).\n");
+    } else {
+      const gw = await cloudflareAiGatewayConnector.verify(creds);
+      const c = await cloudflareAiGatewayConnector.collect(creds);
+      // The gateway verify asks about a user token and refuses an account-owned one, so gateways that were read still count.
+      if (gw.ok || c.facts.gateways) {
+        sections.push({ title: `AI Gateway (${c.facts.gateways?.length ?? "unreadable"} gateways)`, results: runChecks("cloudflare-ai-gateway", c.facts), errors: c.errors });
+      } else {
+        // What the reads said, too: for an account-owned token the refused user token check is not why they failed.
+        sections.push({ title: "AI Gateway", results: [], errors: [{ endpoint: "verify", status: 0, message: gw.error ?? "not readable" }, ...c.errors] });
+      }
+    }
+    if (!onlyGateway) {
       const acc = await cloudflareAccountConnector.verify(creds);
       if (acc.ok) {
         const c = await cloudflareAccountConnector.collect(creds);

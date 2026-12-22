@@ -163,6 +163,41 @@ describe("account scan exit code", () => {
     expect(err).toBe("");
   });
 
+  it("says why the gateways could not be read, not only why the token check refused", async () => {
+    cloudflare((url) => (url.endsWith("/user/tokens/verify") || url.includes("/ai-gateway/gateways?") ? refused : undefined));
+    out = "";
+    expect(await account("--json")).toBe(2);
+    const gateway = (JSON.parse(out).sections as { title: string; errors: { endpoint: string }[] }[]).find((s) => s.title === "AI Gateway")!;
+    expect(gateway.errors.map((e) => e.endpoint)).toEqual(expect.arrayContaining(["verify", expect.stringContaining("/ai-gateway/gateways")]));
+  });
+
+  it("scans the account without AI Gateway, and asks it nothing about AI Gateway", async () => {
+    const asked: string[] = [];
+    cloudflare((url) => {
+      asked.push(url);
+      return url.includes("/ai-gateway/") ? refused : undefined;
+    });
+    out = "";
+    expect(await account("--skip-gateway", "--json")).toBe(0);
+    expect((JSON.parse(out).sections as { title: string }[]).map((s) => s.title)).toEqual([expect.stringMatching(/^Account inventory/)]);
+    expect(asked.filter((url) => url.includes("/ai-gateway/"))).toEqual([]);
+    expect(err).toBe("AI Gateway was not scanned (--skip-gateway).\n");
+  });
+
+  it("still exits 2 without AI Gateway when the account inventory could not be read", async () => {
+    cloudflare((url) => (inventory(url) ? refused : undefined));
+    expect(await account("--skip-gateway")).toBe(2);
+    expect(err).toMatch(/No check could be settled for: Account inventory/);
+  });
+
+  it("refuses to skip AI Gateway and scan only AI Gateway at once", async () => {
+    cloudflare(() => undefined);
+    out = "";
+    expect(await account("--skip-gateway", "--only-gateway")).toBe(2);
+    expect(out).toBe("");
+    expect(err).toContain("Use --only-gateway or --skip-gateway, not both.");
+  });
+
   it("still exits 1 for a failing check when the other part could not be read", async () => {
     cloudflare((url) => openGateway(url) ?? (inventory(url) ? refused : undefined));
     expect(await account()).toBe(1);
