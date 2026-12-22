@@ -1,17 +1,17 @@
 import type { OpenAIFacts, OpenAIProjectFact } from "@cloudaisecurity/checks";
-import { daysAgoUnix, getJson, incompleteList, isoFromUnix, ProviderHttpError, type CollectResult, type Connector, type Credentials, type VerifyResult, verifyFailure } from "./types.js";
+import { daysAgoUnix, getJson, incompleteList, isoFromUnix, ProviderHttpError, retryBudget, type CollectResult, type Connector, type Credentials, type RetryBudget, type VerifyResult, verifyFailure } from "./types.js";
 
 const BASE = "https://api.openai.com/v1/organization";
 
 type Page<T> = { data: T[]; has_more?: boolean; last_id?: string };
 
 /** Every page, up to `maxPages` of 100. A list with more, or one that says it has more but gives no cursor, throws instead of returning part. */
-async function listAll<T>(path: string, headers: Record<string, string>, maxPages = 10): Promise<T[]> {
+async function listAll<T>(path: string, headers: Record<string, string>, budget: RetryBudget, maxPages = 10): Promise<T[]> {
   const out: T[] = [];
   let after: string | undefined;
   for (let i = 0; i < maxPages; i++) {
     const url = `${BASE}${path}${path.includes("?") ? "&" : "?"}limit=100${after ? `&after=${encodeURIComponent(after)}` : ""}`;
-    const page = await getJson<Page<T>>(url, headers);
+    const page = await getJson<Page<T>>(url, headers, { budget });
     out.push(...page.data);
     if (!page.has_more) return out;
     if (!page.last_id) break;
@@ -45,6 +45,7 @@ export const openaiConnector: Connector<"openai"> = {
     const headers = { authorization: `Bearer ${creds.secret}` };
     const errors: CollectResult<"openai">["errors"] = [];
     const endpoints: string[] = [];
+    const budget = retryBudget();
     const attempt = async <T>(endpoint: string, fn: () => Promise<T>): Promise<T | undefined> => {
       endpoints.push(endpoint);
       try {
@@ -74,7 +75,7 @@ export const openaiConnector: Connector<"openai"> = {
     const NO_MODEL_PERMISSIONS = /no model permissions/i;
     const NO_SPEND_ALERTS = /no (project|organization)?\s*spend alerts?/i;
 
-    const projectsRaw = await attempt("GET /projects", () => listAll<any>("/projects?include_archived=true", headers));
+    const projectsRaw = await attempt("GET /projects", () => listAll<any>("/projects?include_archived=true", headers, budget));
     let projects: OpenAIProjectFact[] | undefined;
     if (projectsRaw) {
       projects = [];
@@ -87,13 +88,13 @@ export const openaiConnector: Connector<"openai"> = {
           continue;
         }
         const at = `/projects/${p.id}`;
-        const keys = await attempt(`GET ${at}/api_keys`, () => listAll<any>(`${at}/api_keys`, headers));
-        const sas = await attempt(`GET ${at}/service_accounts`, () => listAll<any>(`${at}/service_accounts`, headers));
-        const rl = await attempt(`GET ${at}/rate_limits`, () => listAll<any>(`${at}/rate_limits`, headers));
-        const alerts = await attempt(`GET ${at}/spend_alerts`, () => listAll<any>(`${at}/spend_alerts`, headers));
-        const limit = await attemptOrNone(`GET ${at}/spend_limit`, NO_SPEND_LIMIT, () => getJson<{ threshold_amount?: number }>(`${BASE}${at}/spend_limit`, headers));
-        const retention = await attempt(`GET ${at}/data_retention`, () => getJson<{ type?: string }>(`${BASE}${at}/data_retention`, headers));
-        const perms = await attemptOrNone(`GET ${at}/model_permissions`, NO_MODEL_PERMISSIONS, () => getJson<{ mode?: string; model_ids?: unknown[] }>(`${BASE}${at}/model_permissions`, headers));
+        const keys = await attempt(`GET ${at}/api_keys`, () => listAll<any>(`${at}/api_keys`, headers, budget));
+        const sas = await attempt(`GET ${at}/service_accounts`, () => listAll<any>(`${at}/service_accounts`, headers, budget));
+        const rl = await attempt(`GET ${at}/rate_limits`, () => listAll<any>(`${at}/rate_limits`, headers, budget));
+        const alerts = await attempt(`GET ${at}/spend_alerts`, () => listAll<any>(`${at}/spend_alerts`, headers, budget));
+        const limit = await attemptOrNone(`GET ${at}/spend_limit`, NO_SPEND_LIMIT, () => getJson<{ threshold_amount?: number }>(`${BASE}${at}/spend_limit`, headers, { budget }));
+        const retention = await attempt(`GET ${at}/data_retention`, () => getJson<{ type?: string }>(`${BASE}${at}/data_retention`, headers, { budget }));
+        const perms = await attemptOrNone(`GET ${at}/model_permissions`, NO_MODEL_PERMISSIONS, () => getJson<{ mode?: string; model_ids?: unknown[] }>(`${BASE}${at}/model_permissions`, headers, { budget }));
         projects.push({
           ...base,
           apiKeys: keys?.map((k: any) => ({
@@ -117,27 +118,27 @@ export const openaiConnector: Connector<"openai"> = {
       }
     }
 
-    const users = (await attempt("GET /users", () => listAll<any>("/users", headers)))?.map((u: any) => ({
+    const users = (await attempt("GET /users", () => listAll<any>("/users", headers, budget)))?.map((u: any) => ({
       id: String(u.id),
       email: String(u.email),
       role: String(u.role),
       addedAt: isoFromUnix(u.added_at) ?? now.toISOString(),
     }));
-    const invites = (await attempt("GET /invites", () => listAll<any>("/invites", headers)))?.map((i: any) => ({
+    const invites = (await attempt("GET /invites", () => listAll<any>("/invites", headers, budget)))?.map((i: any) => ({
       email: String(i.email),
       status: String(i.status),
       invitedAt: isoFromUnix(i.invited_at) ?? now.toISOString(),
     }));
 
     // One event is enough to know the log is recording. An empty list is reported as such, not as "disabled".
-    const audit = await attempt("GET /audit_logs", () => getJson<Page<{ effective_at?: number }>>(`${BASE}/audit_logs?limit=1`, headers));
-    const orgLimit = await attemptOrNone("GET /spend_limit", NO_SPEND_LIMIT, () => getJson<{ threshold_amount?: number }>(`${BASE}/spend_limit`, headers));
+    const audit = await attempt("GET /audit_logs", () => getJson<Page<{ effective_at?: number }>>(`${BASE}/audit_logs?limit=1`, headers, { budget }));
+    const orgLimit = await attemptOrNone("GET /spend_limit", NO_SPEND_LIMIT, () => getJson<{ threshold_amount?: number }>(`${BASE}/spend_limit`, headers, { budget }));
     // Organization-level alerts cover every project. The dashboard offers them; the endpoint mirrors the project one.
-    const orgAlerts = await attemptOrNone("GET /spend_alerts", NO_SPEND_ALERTS, () => listAll<any>("/spend_alerts", headers));
+    const orgAlerts = await attemptOrNone("GET /spend_alerts", NO_SPEND_ALERTS, () => listAll<any>("/spend_alerts", headers, budget));
 
     const usageOf = (kind: "completions" | "embeddings") =>
       attempt(`GET /usage/${kind}`, () =>
-        getJson<{ data: { results: { model?: string | null }[] }[] }>(`${BASE}/usage/${kind}?start_time=${daysAgoUnix(30, now)}&bucket_width=1d&group_by=model&limit=31`, headers),
+        getJson<{ data: { results: { model?: string | null }[] }[] }>(`${BASE}/usage/${kind}?start_time=${daysAgoUnix(30, now)}&bucket_width=1d&group_by=model&limit=31`, headers, { budget }),
       );
     const completions = await usageOf("completions");
     const embeddings = await usageOf("embeddings");

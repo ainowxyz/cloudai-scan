@@ -1,5 +1,5 @@
 import type { AIGatewayFact, AIGatewayFacts } from "@cloudaisecurity/checks";
-import { cloudflareListAll, getJson, ProviderHttpError, type CollectResult, type Connector, type Credentials, type VerifyResult, verifyFailure } from "./types.js";
+import { cloudflareListAll, getJson, ProviderHttpError, retryBudget, type CollectResult, type Connector, type Credentials, type VerifyResult, verifyFailure } from "./types.js";
 
 const API = "https://api.cloudflare.com/client/v4";
 
@@ -33,6 +33,7 @@ export const cloudflareAiGatewayConnector: Connector<"cloudflare-ai-gateway"> = 
     const acct = creds.accountId!;
     const errors: CollectResult<"cloudflare-ai-gateway">["errors"] = [];
     const endpoints: string[] = [];
+    const budget = retryBudget();
     const attempt = async <T>(endpoint: string, fn: () => Promise<T>): Promise<T | undefined> => {
       endpoints.push(endpoint);
       try {
@@ -43,12 +44,12 @@ export const cloudflareAiGatewayConnector: Connector<"cloudflare-ai-gateway"> = 
       }
     };
 
-    const list = await attempt("GET /ai-gateway/gateways", () => cloudflareListAll<any>(`${API}/accounts/${acct}/ai-gateway/gateways`, headers));
+    const list = await attempt("GET /ai-gateway/gateways", () => cloudflareListAll<any>(`${API}/accounts/${acct}/ai-gateway/gateways`, headers, 50, 20, budget));
     let gateways: AIGatewayFact[] | undefined;
     if (list) {
       gateways = [];
       for (const g of list) {
-        const keys = await attempt(`GET /ai-gateway/gateways/${g.id}/provider_configs`, () => getJson<CfList<unknown>>(`${API}/accounts/${acct}/ai-gateway/gateways/${g.id}/provider_configs?per_page=1`, headers));
+        const keys = await attempt(`GET /ai-gateway/gateways/${g.id}/provider_configs`, () => getJson<CfList<unknown>>(`${API}/accounts/${acct}/ai-gateway/gateways/${g.id}/provider_configs?per_page=1`, headers, { budget }));
         const count = (o: unknown) => (o && typeof o === "object" ? Object.keys(o).length : 0);
         // Optional settings that are absent from the gateway object are not configured.
         gateways.push({
@@ -73,6 +74,7 @@ export const cloudflareAiGatewayConnector: Connector<"cloudflare-ai-gateway"> = 
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ query, variables: { acct, start } }),
+        budget,
       }),
     );
     const groups = gql?.data?.viewer?.accounts?.[0]?.aiGatewayRequestsAdaptiveGroups;

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Rules version 2026.12.5. Results can change for WRK-004, ZONE-001 and ZONE-002.
+
+- WRK-004 compares Access applications with what a route actually serves. A `*.example.com/*` route is no longer covered by an application for `example.com` alone: it passed and is now Needs review. An application for `*.example.com` now covers that route, a `*-api.example.com/*` route, and hostnames one level under `example.com` (all were Needs review). A `*example.com/*` route needs applications for both `example.com` and `*.example.com`.
+- ZONE-001 and ZONE-002 count only rules that block or challenge (`block`, `challenge`, `js_challenge`, `managed_challenge`). A rate limiting rule that only logs, and a custom rule that only skips or logs, passed them before.
+- Cloudflare account: every page of the API Shield operations list is read. Only the first 50 were, so ZONE-001 could not settle on a zone whose labelled endpoint came later. A list that cannot be read in full is recorded as an error.
+- Connectors: a request that fails for a passing reason (408, 425, 429, 5xx, a broken connection or a timeout) is sent again, at most twice more, after 1 and then 2 seconds, or after as long as Retry-After asks when that is longer. A provider that asks for more than 30 seconds is not asked again. A timeout is retried once. Before, one rate limit left the values behind that endpoint Not readable.
+- Those limits are per request. One collection also spends at most 30 seconds, all its requests together, on waiting and sending again (`RETRY_BUDGET_MS`). A repeat gets only what is left of that time, a wait that would use all of it is not started, and after that a failure is reported at once, so retries add at most 30 seconds to a collection. Checking a credential has only the limits per request, so with a provider that does not answer it can now take about a minute instead of 30 seconds.
+- Connectors: a credential with a character that cannot be sent in a request header fails at once, and the error no longer repeats it. `verify()` reports it as `refused`, not `unavailable`.
+- Connectors: `getJson` checks the headers it actually sends, and removes the keys in them from the provider's error messages. `init.headers` can be an object, a `Headers` or a list of pairs (only an object was sent as given before), and a name there replaces the same name in `headers` whatever its case. Every key sent (`authorization`, `x-api-key`, `x-amz-security-token`) is removed; before, only one was, so an AWS session token repeated in a message stayed in it.
+
 ## 0.2.7 — 2026-12-12
 
 Rules version 2026.12.1. Corrections from checking live accounts and from review. Rule outcomes change for WRK-003, WRK-004, ZONE-001 and ZONE-002; AIG-005 keeps its outcomes and changes its wording.
