@@ -9,9 +9,13 @@ function isAiWorker(w: WorkerFact): boolean {
   return w.bindings.some((b) => AI_BINDING_TYPES.has(b.type)) || w.secretNames.some((n) => PROVIDER_KEY_NAME.test(n));
 }
 
+/** A route's hostname with its wildcard, lower case: app.example.com, *.example.com or *example.com. */
 function hostOf(route: string): string {
-  return route.replace(/^https?:\/\//, "").split("/")[0]!.replace(/^\*\./, "");
+  return route.replace(/^https?:\/\//, "").split("/")[0]!.toLowerCase();
 }
+
+/** The hostnames a Worker is served on through routes and custom domains. */
+const hostsOf = (w: WorkerFact) => [...w.routes.map(hostOf), ...w.customDomains.map((d) => d.toLowerCase())];
 
 /** Workers whose settings could not be read: whether they are AI or MCP Workers is unknown. */
 const unclassified = (workers: WorkerFact[]) => workers.filter((w) => w.settingsReadable === false).length;
@@ -29,6 +33,25 @@ function wholeHostAccess(domains: string[]): Set<string> {
 /** Hosts that have an Access application for the root path alone (`host/`). */
 function rootPathAccess(domains: string[]): Set<string> {
   return new Set(domains.map((d) => d.toLowerCase()).filter((d) => d.endsWith("/") && !d.slice(0, -1).includes("/")).map((d) => d.slice(0, -1)));
+}
+
+/** Whether an Access hostname takes in this host. Its * stays within one level: *.example.com is neither example.com nor a.b.example.com. */
+function accessMatches(pattern: string, host: string): boolean {
+  return new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^.]*")}$`).test(host);
+}
+
+/**
+ * Whether Access applications cover what a Worker hostname serves. A route's *.name serves the names under it, not the
+ * name itself, and takes an application for the same wildcard. *name serves both. Where name is not the zone's own, it
+ * also serves others that end that way (myapi.example.com for *api.example.com), which takes an application for *name.
+ */
+function covers(access: Set<string>, host: string, zones: Set<string>): boolean {
+  if (host.startsWith("*.")) return access.has(host);
+  if (host.startsWith("*")) {
+    const name = host.slice(1);
+    return access.has(`*.${name}`) && (zones.has(name) ? covers(access, name, zones) : access.has(host));
+  }
+  return [...access].some((pattern) => accessMatches(pattern, host));
 }
 
 type Operation = { method: string; host: string; endpoint: string };
@@ -272,7 +295,7 @@ export const cloudflareAccountChecks: CheckDefinition<CloudflareAccountFacts>[] 
     severity: "high",
     source: "GET /accounts/{account_id}/access/apps: result[].domain, self_hosted_domains; Workers routes, custom domains and workers.dev setting",
     docsUrl: "https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/",
-    limits: "When no Access application is found, this result says exactly that. It does not mean the server is unauthenticated: a server that implements its own OAuth flow is protected without Access. Add a note to the result describing the control in use. An Access application limited to a path does not count as covering the hostname; that includes one for the root path alone (host/).",
+    limits: "When no Access application is found, this result says exactly that. It does not mean the server is unauthenticated: a server that implements its own OAuth flow is protected without Access. Add a note to the result describing the control in use. An Access application limited to a path does not count as covering the hostname; that includes one for the root path alone (host/). A route on *.example.com counts as covered by an application for *.example.com, although an Access wildcard reaches one level of subdomain and a route reaches any depth.",
     remediation: "Create a Cloudflare Access application for the MCP hostname, or require OAuth inside the server and record that in a note on this result.",
     answers: [],
     evaluate: (f) => {
@@ -284,12 +307,13 @@ export const cloudflareAccountChecks: CheckDefinition<CloudflareAccountFacts>[] 
       if (f.accessHostnames === undefined) return notReadable(`${pluralise(mcp.length, "MCP-like Worker")} found; Access applications could not be read with this API token.`, mcp.map((w) => w.name));
       const access = wholeHostAccess(f.accessHostnames);
       const rootOnly = rootPathAccess(f.accessHostnames);
+      const zones = new Set((f.zones ?? []).map((z) => z.name.toLowerCase()));
       // Hostnames that could not be read may be uncovered, so without them a Worker is neither covered nor known to be open.
       const partly = (w: WorkerFact) => w.hostnamesReadable === false || w.workersDevEnabled === undefined;
       const open = mcp.filter((w) => {
-        const hosts = [...w.routes.map(hostOf), ...w.customDomains];
+        const hosts = hostsOf(w);
         if (w.workersDevEnabled) return true;
-        return hosts.length === 0 ? !partly(w) : hosts.some((h) => !access.has(h.toLowerCase()));
+        return hosts.length === 0 ? !partly(w) : hosts.some((h) => !covers(access, h, zones));
       });
       const unsettled = mcp.filter((w) => partly(w) && !open.includes(w));
       const observed = [
@@ -305,7 +329,7 @@ export const cloudflareAccountChecks: CheckDefinition<CloudflareAccountFacts>[] 
             summary: `No Cloudflare Access application covers every hostname of ${pluralise(open.length, "MCP-like Worker")} in full. Authentication inside the Worker, such as OAuth, cannot be read from the account.`,
             evidence: open.map((w) => {
               // Said, so the reader knows an application exists and why it was not counted.
-              const root = [...new Set([...w.routes.map(hostOf), ...w.customDomains].map((h) => h.toLowerCase()).filter((h) => rootOnly.has(h)))];
+              const root = [...new Set(hostsOf(w).filter((h) => !covers(access, h, zones) && covers(rootOnly, h, zones)))];
               const note = root.length > 0 ? ` (an Access application covers only the root path of ${root.join(", ")})` : "";
               return `${w.name}: ${[...w.routes, ...w.customDomains, ...(w.workersDevEnabled ? ["workers.dev"] : [])].join(", ")}${note}`;
             }),

@@ -144,6 +144,46 @@ describe("cloudflare account checks", () => {
     expect(scoped.evidence[0]).not.toMatch(/root path/);
   });
 
+  describe("WRK-004 matches Access applications against what a route serves", () => {
+    const wrk004 = (hostname: string, accessHostnames: string[]) => {
+      const worker = { ...facts.workers![1]!, routes: [`${hostname}/*`], customDomains: [], workersDevEnabled: false };
+      return runChecks("cloudflare-account", { ...facts, workers: [worker], accessHostnames }).find((x) => x.id === "WRK-004")!;
+    };
+
+    it.each([
+      // A route's *.name serves the names under it; an application for the name itself protects none of them.
+      ["*.example.com", ["example.com"], "needs_review"],
+      ["*.example.com", ["*.example.com"], "pass"],
+      ["*.example.com", ["*.EXAMPLE.com/*"], "pass"],
+      ["*.sub.example.com", ["*.example.com"], "needs_review"],
+      // An Access wildcard covers one level of names, and never the name it is written under.
+      ["api.example.com", ["*.example.com"], "pass"],
+      ["api-eu.example.com", ["api-*.example.com"], "pass"],
+      ["a.b.example.com", ["*.example.com"], "needs_review"],
+      ["example.com", ["*.example.com"], "needs_review"],
+      // A route's *name serves the name and everything under it.
+      ["*example.com", ["example.com"], "needs_review"],
+      ["*example.com", ["*.example.com"], "needs_review"],
+      ["*example.com", ["example.com", "*.example.com"], "pass"],
+      // Below the zone's own name it also serves names that merely end that way, such as myapi.example.com.
+      ["*api.example.com", ["api.example.com", "*.api.example.com"], "needs_review"],
+      ["*api.example.com", ["*api.example.com", "*.api.example.com"], "pass"],
+      ["*", ["example.com", "*.example.com"], "needs_review"],
+    ])("route %s with applications %j: %s", (hostname, accessHostnames, status) => {
+      expect(wrk004(hostname, accessHostnames).status).toBe(status);
+    });
+
+    it("covers a custom domain under an Access wildcard", () => {
+      const worker = { ...facts.workers![1]!, workersDevEnabled: false };
+      expect(runChecks("cloudflare-account", { ...facts, workers: [worker], accessHostnames: ["*.example.com"] }).find((x) => x.id === "WRK-004")?.status).toBe("pass");
+    });
+
+    it("says an application covers only the root path, also when it is a wildcard one", () => {
+      expect(wrk004("api.example.com", ["*.example.com/"]).evidence[0]).toMatch(/only the root path of api\.example\.com/);
+      expect(wrk004("*.example.com", ["*.example.com/"]).evidence[0]).toMatch(/only the root path of \*\.example\.com/);
+    });
+  });
+
   const zone = (rateLimitExpressions: string[]) => ({ ...facts.zones![0]!, rateLimitExpressions, botFightMode: true });
   const zone001 = (rateLimitExpressions: string[]) => runChecks("cloudflare-account", { ...facts, zones: [zone(rateLimitExpressions)] }).find((x) => x.id === "ZONE-001")!.status;
   it("ZONE-001 passes only on a rule that matches the endpoint, never on one that excludes it", () => {
