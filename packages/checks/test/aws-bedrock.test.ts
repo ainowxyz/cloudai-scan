@@ -198,4 +198,12 @@ describe("AWS Bedrock checks (BDK-001..BDK-007)", () => {
     expect(limits("BDK-007")).toContain("which requests use the guardrail");
     for (const id of ["BDK-002", "BDK-003", "BDK-004", "BDK-007"]) expect(limits(id), id).toContain("latest published version");
   });
+
+  it("with no guardrail, records that under content safety and reads nothing for the data loss question", () => {
+    const results = runChecks("aws-bedrock", { ...passingFacts, guardrails: [] });
+    const status = (id: string) => results.find((r) => r.id === id)!.status;
+    expect([status("BDK-002"), status("BDK-007")]).toEqual(["fail", "not_applicable"]);
+    const built = buildAnswers({ providers: ["aws-bedrock"], results: results.map((r) => ({ checkId: r.id, ...r })), statements: [] });
+    expect(built.answers.find((a) => a.id === "GAI-09")!.observed).toEqual([]);
+  });
 });
