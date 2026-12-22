@@ -45,7 +45,7 @@ const rules: CheckDefinition<RepoFacts>[] = [
     evaluate: (f) => {
       const sdkFiles = f.files.filter((file) => file.imports.some((i) => importsProviderSdk(file.path, i)));
       if (sdkFiles.length === 0) return { status: "not_applicable", summary: "No provider SDK imports found.", evidence: [] };
-      const direct = sdkFiles.filter((file) => !file.hasGatewayRef && !file.hosts.some((h) => GATEWAY_HOSTS.some((g) => h.includes(g)))).map((file) => file.path);
+      const direct = sdkFiles.filter((file) => !file.hasGatewayRef && !file.hasGatewayBinding && !file.hosts.some((h) => GATEWAY_HOSTS.some((g) => h.includes(g)))).map((file) => file.path);
       return direct.length === 0
         ? { status: "pass", summary: "Every file using a provider SDK references a gateway.", evidence: [] }
         : { status: "fail", summary: `${pluralise(direct.length, "file")} ${agree(direct.length, "uses", "use")} a provider SDK without a gateway reference.`, evidence: direct.slice(0, 20) };

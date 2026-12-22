@@ -9,13 +9,14 @@ const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".wrangler",
 const MAX_FILES = 5000;
 const MAX_BYTES = 512 * 1024;
 
-const IMPORT_RE = /(?:^|\n)\s*(?:import\s+(?:[^'"]*?\s+from\s+)?|export\s+[^'"]*?\s+from\s+)['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)|^\s*(?:from|import)\s+([A-Za-z_][\w.]*)/gm;
+const IMPORT_RE = /(?:^|\n)\s*(?:import\s+(?:[^'"]*?\s+from\s+)?|export\s+[^'"]*?\s+from\s+)['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)|(?<![.\w$])import\(\s*['"]([^'"]+)['"]\s*[,)]|^\s*(?:from|import)\s+([A-Za-z_][\w.]*)/gm;
 /** A Python import statement: the module after `from`, if any, and the names after `import`. */
 const PY_IMPORT_RE = /^[ \t\f\uFEFF]*(?:from[ \t]+([A-Za-z_][\w.]*)[ \t]+)?import\b[ \t]*(\([^)]*\)|[^\n;]+)/gm;
 const PY_NAME_RE = /^(?:\*|[A-Za-z_][\w.]*(?:\s+as\s+[A-Za-z_]\w*)?)$/;
 const HOST_RE = /https?:\/\/([a-z0-9.-]+\.[a-z]{2,})(?::\d+)?/gi;
 const AI_RUN_RE = /\b(?:env|ctx\.env|c\.env|this\.env)\.AI\.run\s*\(/;
-const GATEWAY_RE = /gateway\s*:\s*\{|\.AI\.gateway\s*\(|gateway\.ai\.cloudflare\.com|cf-aig-|\/ai-gateway\/|gatewayId|createAI\(|aiGateway|AI_GATEWAY/i;
+const GATEWAY_RE = /gateway\s*:\s*\{|gateway\.ai\.cloudflare\.com|cf-aig-|\/ai-gateway\/|gatewayId|createAI\(|aiGateway|AI_GATEWAY/i;
+const GATEWAY_BINDING_RE = /\.AI\.gateway\s*\(/i;
 const MCP_RE = /McpServer|McpAgent|@modelcontextprotocol|createMcpHandler|agents\/mcp|workers-mcp/;
 const ACCESS_RE = /cf-access-jwt-assertion|Cf-Access-Jwt-Assertion|cloudflareaccess\.com|OAuthProvider|workers-oauth-provider|requireAccess|access\.jwt|aud\s*:\s*env\.(ACCESS|POLICY)_AUD/i;
 
@@ -76,7 +77,7 @@ async function scanSource(root: string, file: string): Promise<RepoFileFact | nu
     for (const name of pythonImports(text)) imports.add(name);
   } else {
     for (const m of text.matchAll(IMPORT_RE)) {
-      const spec = m[1] ?? m[2] ?? m[3];
+      const spec = m[1] ?? m[2] ?? m[3] ?? m[4];
       if (spec) imports.add(spec);
     }
   }
@@ -88,6 +89,7 @@ async function scanSource(root: string, file: string): Promise<RepoFileFact | nu
     hosts: [...hosts],
     hasAiRun: AI_RUN_RE.test(text),
     hasGatewayRef: GATEWAY_RE.test(text),
+    hasGatewayBinding: GATEWAY_BINDING_RE.test(text),
     hasMcpServer: MCP_RE.test(text),
     hasAccessCheck: ACCESS_RE.test(text),
   };

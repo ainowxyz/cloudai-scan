@@ -277,16 +277,27 @@ describe("openai connector on a large organization", () => {
     expect(r.errors).toEqual([]);
   });
 
-  it("reads the settings of the first 200 active projects and says how many it left out", async () => {
-    const calls = mockFetch(organization({ active: 230 }));
+  const perProjectRules = ["OAI-002", "OAI-005", "OAI-006", "OAI-008", "OAI-011"];
+
+  it("reads every project of an organization with a few hundred", async () => {
+    mockFetch(organization({ active: 230 }));
     const r = await collect();
-    expect(r.facts.projects).toHaveLength(230);
-    expect(r.facts.projects!.filter((p) => p.apiKeys !== undefined)).toHaveLength(200);
-    expect(r.facts.projects![200]).toEqual({ id: "proj_200", name: "team-service-production-200", status: "active", createdAt: "2023-11-14T22:13:20.000Z" });
-    expect(calls.some((c) => c.url.includes("/projects/proj_200/"))).toBe(false);
-    expect(messages(r)).toContain("Settings were read for 200 of 230 active projects");
+    expect(r.facts.projects!.filter((p) => p.apiKeys !== undefined)).toHaveLength(230);
+    expect(r.errors).toEqual([]);
     const results = runChecks("openai", r.facts);
-    for (const id of ["OAI-002", "OAI-005", "OAI-006", "OAI-008", "OAI-011"]) expect(results.find((x) => x.id === id)!.status, id).toBe("unverifiable");
+    for (const id of perProjectRules) expect(results.find((x) => x.id === id)!.status, id).not.toBe("unverifiable");
+  });
+
+  it("reads the settings of the first 500 active projects and says how many it left out", async () => {
+    const calls = mockFetch(organization({ active: 530 }));
+    const r = await collect();
+    expect(r.facts.projects).toHaveLength(530);
+    expect(r.facts.projects!.filter((p) => p.apiKeys !== undefined)).toHaveLength(500);
+    expect(r.facts.projects![500]).toEqual({ id: "proj_500", name: "team-service-production-500", status: "active", createdAt: "2023-11-14T22:13:20.000Z" });
+    expect(calls.some((c) => c.url.includes("/projects/proj_500/"))).toBe(false);
+    expect(messages(r)).toContain("Settings were read for 500 of 530 active projects");
+    const results = runChecks("openai", r.facts);
+    for (const id of perProjectRules) expect(results.find((x) => x.id === id)!.status, id).toBe("unverifiable");
   });
 
   it("starts no further project once the time for project settings is used up", async () => {
@@ -304,7 +315,8 @@ describe("openai connector on a large organization", () => {
   });
 
   it("leaves whole projects unread rather than keeping part of their keys or rate limits", async () => {
-    mockFetch(organization({ active: 200, keys: 40, limits: 100, rpm: (n) => n }));
+    // As many projects as one listing returns, so the size checked below is the largest there can be.
+    mockFetch(organization({ active: 1000, keys: 40, limits: 100, rpm: (n) => n }));
     const r = await collect();
     const projects = r.facts.projects!;
     expect(new Set(projects.map((p) => p.apiKeys?.length))).toEqual(new Set([40, undefined]));
@@ -313,8 +325,8 @@ describe("openai connector on a large organization", () => {
     expect(projects.flatMap((p) => p.rateLimits ?? [])).toHaveLength(3000);
     // D1, for one, refuses a row over 2 MB.
     expect(JSON.stringify(r.facts).length).toBeLessThan(1_500_000);
-    expect(messages(r)).toContain("at most 3,000 API keys. Active projects whose keys were left out and count as not read: 125.");
-    expect(messages(r)).toContain("at most 3,000 different model rate limits. Active projects whose rate limits were left out and count as not read: 170.");
+    expect(messages(r)).toContain("at most 3,000 API keys. Active projects whose keys were left out and count as not read: 425.");
+    expect(messages(r)).toContain("at most 3,000 different model rate limits. Active projects whose rate limits were left out and count as not read: 470.");
     expect(runChecks("openai", r.facts).find((x) => x.id === "OAI-002")!.status).toBe("unverifiable");
   });
 });

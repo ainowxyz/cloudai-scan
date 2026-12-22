@@ -228,6 +228,8 @@ export interface RepoFileFact {
   hosts: string[];
   hasAiRun: boolean;
   hasGatewayRef: boolean;
+  /** `env.AI.gateway(…)`: an address for a provider SDK taken from the Workers AI binding. It says nothing about env.AI.run calls. */
+  hasGatewayBinding?: boolean;
   hasMcpServer: boolean;
   hasAccessCheck: boolean;
 }

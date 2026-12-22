@@ -198,6 +198,8 @@ describe("provider SDK imports", () => {
     ["continued.py", `import os, \\\n    anthropic`],
     ["windows.py", `\uFEFFimport anthropic\r\n`],
     ["tight.py", `from anthropic import(Anthropic)`],
+    ["lazy.ts", `const { createOpenAI } = await import("@ai-sdk/openai");`],
+    ["lazy_split.ts", `export async function client() {\n  return import(\n    "openai",\n  );\n}`],
   ])("finds the SDK in %s", async (file, source) => {
     const r = await sdkRule(file, source);
     expect([r.status, r.evidence]).toEqual(["fail", [file]]);
@@ -221,5 +223,14 @@ describe("provider SDK imports", () => {
   it("takes a base URL from the AI binding as a gateway reference", async () => {
     const source = `import { createOpenAI } from "@ai-sdk/openai";\nconst openai = createOpenAI({ baseURL: await env.AI.gateway("my-gw").getUrl("openai") });`;
     expect((await sdkRule("binding.ts", source)).status).toBe("pass");
+  });
+
+  it("does not take that base URL as a gateway for env.AI.run calls in the same file", async () => {
+    const source = `import OpenAI from "openai";
+const openai = new OpenAI({ baseURL: await env.AI.gateway("my-gw").getUrl("openai") });
+export const run = (prompt) => env.AI.run("@cf/meta/llama-3-8b-instruct", { prompt });`;
+    await writeFile(path.join(dir, "both.ts"), source);
+    const results = runChecks("repo", await scanRepo(dir));
+    expect(["REPO-002", "REPO-003"].map((id) => results.find((r) => r.id === id)!.status)).toEqual(["pass", "fail"]);
   });
 });

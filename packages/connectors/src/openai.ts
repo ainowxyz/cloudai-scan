@@ -11,7 +11,7 @@ type Page<T> = { data: T[]; has_more?: boolean; last_id?: string };
  * says what was left out.
  */
 /** Active projects whose settings are read, seven requests each. */
-const MAX_PROJECTS_READ = 200;
+const MAX_PROJECTS_READ = 500;
 /** No further project is started once the collection has run this long. */
 const PROJECT_START_MS = 180_000;
 const MAX_API_KEYS = 3000;
