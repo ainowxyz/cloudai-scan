@@ -44,11 +44,16 @@ export function num(n: number): string {
 /**
  * A model name that is safe to publish. A fine-tuned model's name carries text its owner chose (at OpenAI, the
  * organization name too), which can name a client or a project: only the base model is kept.
- * "ft:gpt-4o:acme:claims:id" (OpenAI) and "gpt-4o.ft-id-claims" (Azure) become "gpt-4o (fine-tuned)".
+ * "ft:gpt-4o:acme:claims:id" (OpenAI) and "gpt-4o.ft-id-claims" (Azure) become "gpt-4o (fine-tuned)". An AWS ARN can
+ * carry the account ID and a chosen name: a foundation model keeps its ID, anything else only says what it is. A
+ * gateway can put the provider in front of either ("openai/ft:…"), which is kept.
  */
 export function publicModelName(name: string): string {
-  const base = /^ft:([^:]*)/.exec(name)?.[1] ?? /^(.*?)(?:\.ft-|:ft-)/.exec(name)?.[1];
-  return base === undefined ? name : `${base} (fine-tuned)`.trim();
+  const [, prefix = "", rest = name] = /^([\w-]+\/)((?:ft:|arn:).*)$/.exec(name) ?? [];
+  const arn = /^arn:aws[\w-]*:bedrock:[^:]*:[^:]*:([\w-]+)\/(.*)$/.exec(rest);
+  if (arn) return `${prefix}${arn[1] === "foundation-model" ? arn[2] : `Bedrock ${arn[1]}`}`;
+  const base = /^ft:([^:]*)/.exec(rest)?.[1] ?? /^(.*?)(?:\.ft-|:ft-)/.exec(rest)?.[1];
+  return base === undefined ? name : `${prefix}${`${base} (fine-tuned)`.trim()}`;
 }
 
 /** Items under the line published for them, in the order first seen. Several fine-tunes of one base model share a line. */
