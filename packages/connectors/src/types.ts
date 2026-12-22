@@ -26,7 +26,7 @@ export interface CollectResult<P extends Provider> {
   facts: FactsFor<P>;
   /** Endpoints that failed, with status codes. Facts those endpoints feed stay undefined => checks report `unverifiable`. */
   errors: { endpoint: string; status: number; message: string }[];
-  /** Endpoints called, for provenance. */
+  /** Endpoints called, for provenance. A sign-in that succeeded is not one: it reads nothing from the account. */
   endpoints: string[];
 }
 

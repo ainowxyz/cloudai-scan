@@ -172,6 +172,9 @@ export const azureOpenAIConnector: Connector<"azure-openai"> = {
     if (!token) {
       return { facts: { collectedAt: now.toISOString() }, errors, endpoints };
     }
+    // Signing in reads nothing from the account. A token that was issued is not listed as a request, or a run
+    // that could read no account would count it as one that answered.
+    endpoints.pop();
     const headers = { authorization: `Bearer ${token}` };
 
     const rawAccounts = await attempt("GET /providers/Microsoft.CognitiveServices/accounts", () =>

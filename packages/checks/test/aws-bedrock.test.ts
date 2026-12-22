@@ -24,11 +24,11 @@ const passingFacts: AwsBedrockFacts = {
   collectedAt: "2026-12-21T00:00:00Z",
 };
 
-describe("AWS Bedrock checks (BDK-001..BDK-006)", () => {
+describe("AWS Bedrock checks (BDK-001..BDK-007)", () => {
   it("passes every rule when Bedrock controls are configured and feeds buildAnswers", () => {
     const results = runChecks("aws-bedrock", passingFacts);
     const res = new Map(results.map((r) => [r.id, r]));
-    for (const id of ["BDK-001", "BDK-002", "BDK-003", "BDK-004", "BDK-005", "BDK-006"]) {
+    for (const id of ["BDK-001", "BDK-002", "BDK-003", "BDK-004", "BDK-005", "BDK-006", "BDK-007"]) {
       expect(res.get(id)?.status, id).toBe("pass");
     }
     expect(res.get("BDK-006")?.table?.rows.length).toBe(2);
@@ -43,7 +43,7 @@ describe("AWS Bedrock checks (BDK-001..BDK-006)", () => {
     expect(gai20?.observed.some((o) => o.checkId === "BDK-001")).toBe(true);
   });
 
-  it("fails BDK-001..BDK-005 when controls are missing or weak", () => {
+  it("fails BDK-001..BDK-005 and BDK-007 when controls are missing or weak", () => {
     const res = byId({
       region: "us-east-1",
       invocationLogging: { s3Enabled: false, cloudWatchEnabled: false, textDataDeliveryEnabled: null },
@@ -64,7 +64,7 @@ describe("AWS Bedrock checks (BDK-001..BDK-006)", () => {
       provisionedThroughputs: [],
       collectedAt: "2026-12-21T00:00:00Z",
     });
-    for (const id of ["BDK-001", "BDK-002", "BDK-003", "BDK-004", "BDK-005"]) {
+    for (const id of ["BDK-001", "BDK-002", "BDK-003", "BDK-004", "BDK-005", "BDK-007"]) {
       expect(res.get(id)?.status, id).toBe("fail");
     }
     expect(res.get("BDK-006")?.status).toBe("pass");
@@ -72,7 +72,7 @@ describe("AWS Bedrock checks (BDK-001..BDK-006)", () => {
 
   it("reports unverifiable when endpoints fail, guardrail details fail, or BDK-006 has partial empty reads", () => {
     const res = byId({ region: "us-east-1", collectedAt: "2026-12-21T00:00:00Z" });
-    for (const id of ["BDK-001", "BDK-002", "BDK-003", "BDK-004", "BDK-005", "BDK-006"]) {
+    for (const id of ["BDK-001", "BDK-002", "BDK-003", "BDK-004", "BDK-005", "BDK-006", "BDK-007"]) {
       expect(res.get(id)?.status, id).toBe("unverifiable");
     }
 
@@ -116,6 +116,7 @@ describe("AWS Bedrock checks (BDK-001..BDK-006)", () => {
     expect(res.get("BDK-004")?.status).toBe("not_applicable");
     expect(res.get("BDK-005")?.status).toBe("not_applicable");
     expect(res.get("BDK-006")?.status).toBe("not_applicable");
+    expect(res.get("BDK-007")?.status).toBe("not_applicable");
   });
 
   it("BDK-006 publishes counts and foundation model names, never the customer's names or ARNs", () => {
@@ -170,5 +171,31 @@ describe("AWS Bedrock checks (BDK-001..BDK-006)", () => {
     expect(res.evidence).toHaveLength(50);
     expect(res.evidence[0]).toContain("acme-ft");
     expect(res.observed).toEqual(["1 custom model in us-east-1", "60 application inference profiles in us-east-1"]);
+  });
+
+  it("splits content and topic filters (BDK-002) from the sensitive-information filter (BDK-007)", () => {
+    const only = (over: Partial<NonNullable<AwsBedrockFacts["guardrails"]>[number]>) => {
+      const off = { hasContentFilter: false, hasPromptAttackFilter: false, hasTopicPolicy: false, hasSensitiveInfoFilter: false };
+      return byId({ ...passingFacts, guardrails: [{ ...passingFacts.guardrails![0]!, ...off, ...over }] });
+    };
+    for (const content of [{ hasContentFilter: true }, { hasTopicPolicy: true }]) {
+      expect(only(content).get("BDK-002")?.status).toBe("pass");
+      expect(only(content).get("BDK-007")?.status).toBe("fail");
+    }
+    expect(only({ hasSensitiveInfoFilter: true }).get("BDK-002")?.status).toBe("fail");
+    expect(only({ hasSensitiveInfoFilter: true }).get("BDK-007")?.status).toBe("pass");
+    expect(only({}).get("BDK-007")?.evidence).toEqual(["prod-guardrail"]);
+  });
+
+  it("answers the data loss question with BDK-007, not BDK-002, and says what a configuration cannot show", () => {
+    const results = runChecks("aws-bedrock", passingFacts);
+    const built = buildAnswers({ providers: ["aws-bedrock"], results: results.map((r) => ({ checkId: r.id, ...r })), statements: [] });
+    const checksOf = (item: string) => built.answers.find((a) => a.id === item)!.observed.map((o) => o.checkId);
+    expect(checksOf("GAI-09")).toEqual(["BDK-007"]);
+    expect(checksOf("GAI-17")).toEqual(["BDK-002"]);
+    const limits = (id: string) => results.find((r) => r.id === id)!.limits;
+    expect(limits("BDK-003")).toContain("only to user input marked with guardrail input tags");
+    expect(limits("BDK-007")).toContain("which requests use the guardrail");
+    for (const id of ["BDK-002", "BDK-003", "BDK-004", "BDK-007"]) expect(limits(id), id).toContain("latest published version");
   });
 });

@@ -2,8 +2,13 @@
 
 ## Unreleased
 
-Rules version 2026.12.3. (2026.12.2 added Azure OpenAI, AZO-001 to AZO-006, and AWS Bedrock, BDK-001 to BDK-006.) BDK-006 changes what it lists and can change its result; the other changes below change how models are named and listed, not any result.
+Rules version 2026.12.4. (2026.12.2 added Azure OpenAI, AZO-001 to AZO-006, and AWS Bedrock, BDK-001 to BDK-006.) Results can change for BDK-002, BDK-003, BDK-004 and BDK-006, and BDK-007 is new.
 
+- **BDK-002 is narrower.** It passes on content filters or denied topics. A guardrail with only a sensitive-information filter passed it before and now does not. BDK-002 no longer answers the data loss question (GAI-09).
+- New BDK-007 passes when a guardrail blocks or masks a PII type or a regex pattern, and answers GAI-09.
+- BDK-002, BDK-003, BDK-004 and BDK-007 read the latest published version of each guardrail, not its working draft. A change saved and never published no longer counts. A guardrail never published is still read as its draft, and the result says so. One more request is sent per guardrail.
+- BDK-003 says that with InvokeModel the prompt-attack filter applies only to input marked with guardrail input tags.
+- Connectors: a successful Azure sign-in is no longer listed among the requests of a run, so a run that got a token and could read no account reads nothing (`readNothing`) and is not a successful check.
 - BDK-006 lists the account's own application inference profiles (`type=APPLICATION`). It listed AWS's cross-region profiles, which every account has, as the company's model resources. A region with nothing of the account's own is now Not applicable, not Pass.
 - BDK-006 publishes counts and foundation model names only. The names of custom models, profiles and provisioned throughput, and ARNs (which can carry the AWS account ID), are in evidence only. Its table has one row per kind and foundation model, each with its own row name, and custom models come first.
 - AZO-006, OAI-009, OAI-010 and AIG-007 publish a fine-tuned model as its base model followed by "(fine-tuned)", not as an ID that carries a name the customer chose. The full ID is in evidence. Where several share a line it starts with their number ("2 × "), so the lines add up to the count.

@@ -101,7 +101,7 @@ function isSensitiveItemActive(item: any): boolean {
   );
 }
 
-function parseGuardrailDetail(detail: any, fallbackId: string, fallbackName: string): AwsBedrockGuardrailFact {
+function parseGuardrailDetail(detail: any, fallbackId: string, fallbackName: string, version: string): AwsBedrockGuardrailFact {
   const filters: any[] = Array.isArray(detail?.contentPolicy?.filters) ? detail.contentPolicy.filters : [];
   const activeFilters = filters.filter(isContentFilterActive);
   const hasContentFilter = activeFilters.length > 0;
@@ -119,6 +119,7 @@ function parseGuardrailDetail(detail: any, fallbackId: string, fallbackName: str
   return {
     id: String(detail?.guardrailId ?? fallbackId),
     name: String(detail?.name ?? fallbackName),
+    version,
     hasContentFilter,
     hasPromptAttackFilter,
     hasTopicPolicy,
@@ -204,15 +205,25 @@ export const awsBedrockConnector: Connector<"aws-bedrock"> = {
       for (const summary of guardrailList) {
         const id = String(summary?.id ?? "");
         const name = String(summary?.name ?? id);
-        const version = String(summary?.version ?? "DRAFT");
         if (!id) {
           guardrailsUnreadableCount++;
           continue;
         }
-        const detail = await attempt(`GET /guardrails/${id}`, () =>
-          bedrockGet<any>(parsed, `/guardrails/${encodeURIComponent(id)}?guardrailVersion=${encodeURIComponent(version)}`, now),
+        // The list without an identifier holds working drafts only. Listing one guardrail adds its published versions.
+        const versions = await attempt(`GET /guardrails?guardrailIdentifier=${id}`, () =>
+          bedrockListAll<any>(parsed, `/guardrails?guardrailIdentifier=${encodeURIComponent(String(summary?.arn || id))}`, "guardrails", now),
         );
-        if (detail) guardrails.push(parseGuardrailDetail(detail, id, name));
+        // Without the list it is not known whether the draft is what runs, so the draft is not read in its place.
+        if (!versions) {
+          guardrailsUnreadableCount++;
+          continue;
+        }
+        const published = versions.map((v) => String(v?.version)).filter((v) => /^\d+$/.test(v)).map(Number);
+        const version = published.length > 0 ? String(Math.max(...published)) : "DRAFT";
+        const detail = await attempt(`GET /guardrails/${id}`, () =>
+          bedrockGet<any>(parsed, `/guardrails/${encodeURIComponent(id)}?guardrailVersion=${version}`, now),
+        );
+        if (detail) guardrails.push(parseGuardrailDetail(detail, id, name, version));
         else guardrailsUnreadableCount++;
       }
     }
