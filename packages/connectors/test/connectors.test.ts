@@ -428,6 +428,34 @@ describe("cloudflare account connector", () => {
     expect(r.errors).toEqual([]);
   });
 
+  it("does not count rules that only log or skip as rate limiting or protection", async () => {
+    const collect = async (rateLimit: string, custom: string[]) => {
+      mockFetch((url) => {
+        if (url.includes("/workers/")) return { body: { success: true, result: [] } };
+        if (url.includes("/api_gateway/labels/managed/cf-llm")) return { body: { success: true, result: { name: "cf-llm", mapped_resources: { operations: 1 } } } };
+        if (url.includes("/api_gateway/operations")) return { body: { success: true, result: [{ method: "POST", host: "app.example.com", endpoint: "/api/chat", labels: ["cf-llm"] }] } };
+        if (url.includes("/http_ratelimit/")) return { body: { success: true, result: { rules: [{ action: rateLimit, expression: 'http.request.uri.path eq "/api/chat"', enabled: true }] } } };
+        if (url.includes("/http_request_firewall_custom/")) return { body: { success: true, result: { rules: custom.map((action) => ({ action, expression: "true", enabled: true })) } } };
+        if (url.includes("/bot_management")) return { body: { success: true, result: { fight_mode: false } } };
+        if (url.includes("/zones?")) return { body: { success: true, result: [{ id: "z1", name: "example.com" }] } };
+        if (url.includes("/access/apps")) return { body: { success: true, result: [] } };
+        return undefined;
+      });
+      const results = runChecks("cloudflare-account", (await cloudflareAccountConnector.collect({ secret: "cf-token-value", accountId: "acct" }, NOW)).facts);
+      return (id: string) => results.find((x) => x.id === id)!;
+    };
+
+    const idle = await collect("log", ["skip", "log"]);
+    expect(idle("ZONE-001")).toMatchObject({ status: "fail", summary: "1 LLM endpoint is not matched by a rate limiting rule that blocks or challenges.", observed: ["0 of 1 labelled LLM endpoint matched by a rate limiting rule that blocks or challenges"] });
+    expect(idle("ZONE-002")).toMatchObject({ status: "fail", summary: "1 zone with LLM endpoints has neither bot protection nor a custom rule that blocks or challenges." });
+
+    for (const action of ["block", "challenge", "js_challenge", "managed_challenge"]) {
+      const enforcing = await collect(action, ["skip", action]);
+      expect(enforcing("ZONE-001").status, action).toBe("pass");
+      expect(enforcing("ZONE-002").status, action).toBe("pass");
+    }
+  });
+
   it("leaves the LLM endpoint count unread when the label request fails, and never sends an unsupported parameter", async () => {
     const calls = mockFetch((url) => {
       if (url.includes("/workers/scripts")) return { body: { success: true, result: [] } };

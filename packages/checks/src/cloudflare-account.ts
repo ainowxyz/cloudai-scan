@@ -341,12 +341,12 @@ export const cloudflareAccountChecks: CheckDefinition<CloudflareAccountFacts>[] 
     id: "ZONE-001",
     provider: "cloudflare-account",
     title: "LLM endpoints have a rate limiting rule",
-    description: "Cloudflare labels endpoints that serve LLM traffic (the cf-llm label in API Shield). For each labelled endpoint this looks for an enabled rate limiting rule whose expression matches its path, host and method.",
+    description: "Cloudflare labels endpoints that serve LLM traffic (the cf-llm label in API Shield). For each labelled endpoint this looks for an enabled rate limiting rule that blocks or challenges and whose expression matches its path, host and method.",
     severity: "high",
-    source: `${LABEL_SOURCE}; GET /zones/{zone_id}/rulesets/phases/http_ratelimit/entrypoint: rules[].expression, enabled`,
+    source: `${LABEL_SOURCE}; GET /zones/{zone_id}/rulesets/phases/http_ratelimit/entrypoint: rules[].expression, enabled, action`,
     docsUrl: "https://developers.cloudflare.com/waf/rate-limiting-rules/",
-    limits: "Covers only endpoints Cloudflare has labelled cf-llm. Where Cloudflare reports a count but not the endpoints, the result is Needs review. Rule expressions are read for conditions on the endpoint's path, host and method; an expression this cannot settle, such as a regular expression or a list, is Needs review. Rate limits implemented in the application itself are not read.",
-    remediation: "Create a rate limiting rule matching the endpoint path (1 rule is included on Free, 2 on Pro, 5 on Business).",
+    limits: "Covers only endpoints Cloudflare has labelled cf-llm. A rule that only logs or skips is not counted. Where Cloudflare reports a count but not the endpoints, the result is Needs review. Rule expressions are read for conditions on the endpoint's path, host and method; an expression this cannot settle, such as a regular expression or a list, is Needs review. Rate limits implemented in the application itself are not read.",
+    remediation: "Create a rate limiting rule that blocks or challenges, matching the endpoint path (1 rule is included on Free, 2 on Pro, 5 on Business).",
     answers: [{ framework: "generic-ai", itemId: "GAI-23" }],
     evaluate: (f) => {
       if (!f.zones) return noZones();
@@ -358,7 +358,7 @@ export const cloudflareAccountChecks: CheckDefinition<CloudflareAccountFacts>[] 
         return {
           status: "needs_review",
           summary: `Cloudflare has labelled ${pluralise(n, "LLM endpoint")}, but the API did not say which, so they cannot be matched to rate limiting rules.`,
-          evidence: unlisted.map((z) => `${z.name}: ${pluralise(z.llmOperationCount ?? 0, "labelled endpoint")}, ${z.rateLimitExpressions === undefined ? "rate limiting rules not readable" : pluralise(z.rateLimitExpressions.length, "enabled rate limiting rule")}`),
+          evidence: unlisted.map((z) => `${z.name}: ${pluralise(z.llmOperationCount ?? 0, "labelled endpoint")}, ${z.rateLimitExpressions === undefined ? "rate limiting rules not readable" : pluralise(z.rateLimitExpressions.length, "blocking or challenging rate limiting rule")}`),
           observed: [`${pluralise(n, "labelled LLM endpoint")} on ${pluralise(unlisted.length, "zone")}; the endpoints themselves were not listed`],
         };
       }
@@ -381,8 +381,8 @@ export const cloudflareAccountChecks: CheckDefinition<CloudflareAccountFacts>[] 
         }
       }
       const matched = total - uncovered.length - unsettled.length;
-      const observed = total ? [`${matched} of ${pluralise(total, "labelled LLM endpoint")} matched by a rate limiting rule`] : [];
-      if (uncovered.length > 0) return { status: "fail", summary: `${pluralise(uncovered.length, "LLM endpoint")} ${agree(uncovered.length, "is", "are")} not matched by a rate limiting rule.`, evidence: uncovered.slice(0, 15), observed };
+      const observed = total ? [`${matched} of ${pluralise(total, "labelled LLM endpoint")} matched by a rate limiting rule that blocks or challenges`] : [];
+      if (uncovered.length > 0) return { status: "fail", summary: `${pluralise(uncovered.length, "LLM endpoint")} ${agree(uncovered.length, "is", "are")} not matched by a rate limiting rule that blocks or challenges.`, evidence: uncovered.slice(0, 15), observed };
       if (unread > 0) return notReadable(`Rate limiting rules could not be read for ${pluralise(unread, "zone")}.`);
       const labels = labelsUnreadOn(f.zones);
       if (labels) return labels;
@@ -400,11 +400,11 @@ export const cloudflareAccountChecks: CheckDefinition<CloudflareAccountFacts>[] 
     id: "ZONE-002",
     provider: "cloudflare-account",
     title: "Zones with LLM endpoints have bot protection or custom rules",
-    description: "For zones with labelled LLM endpoints, reads whether Bot Fight Mode is on or at least one enabled custom WAF rule exists.",
+    description: "For zones with labelled LLM endpoints, reads whether Bot Fight Mode is on or at least one enabled custom WAF rule blocks or challenges.",
     severity: "medium",
-    source: LABEL_SOURCE + "; GET /zones/{zone_id}/bot_management: result.fight_mode, sbfm_definitely_automated; GET /zones/{zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint: rules[].enabled",
+    source: LABEL_SOURCE + "; GET /zones/{zone_id}/bot_management: result.fight_mode, sbfm_definitely_automated; GET /zones/{zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint: rules[].enabled, action",
     docsUrl: "https://developers.cloudflare.com/bots/get-started/",
-    limits: "Shows that some bot protection or custom rule exists on the zone. It does not show that the rule applies to the LLM endpoint.",
+    limits: "Shows that some bot protection or a blocking or challenging custom rule exists on the zone; rules that only log or skip are not counted. It does not show that the rule applies to the LLM endpoint.",
     remediation: "Enable Bot Fight Mode (Free) or Super Bot Fight Mode, or add a custom rule challenging non-browser traffic to the endpoint.",
     answers: [{ framework: "generic-ai", itemId: "GAI-23" }],
     evaluate: (f) => {
@@ -413,12 +413,12 @@ export const cloudflareAccountChecks: CheckDefinition<CloudflareAccountFacts>[] 
       if (zones.length === 0) return noLabelled(f.zones);
       const known = zones.filter((z) => z.botFightMode !== undefined && z.customRuleExpressions !== undefined);
       const bare = known.filter((z) => !z.botFightMode && z.customRuleExpressions!.length === 0).map((z) => z.name);
-      const observed = [`${known.length - bare.length} of ${pluralise(zones.length, "zone")} with LLM endpoints ${agree(known.length - bare.length, "has", "have")} bot protection or a custom rule`];
-      if (bare.length > 0) return { status: "fail", summary: `${pluralise(bare.length, "zone")} with LLM endpoints ${agree(bare.length, "has", "have")} neither bot protection nor a custom rule.`, evidence: bare, observed };
+      const observed = [`${known.length - bare.length} of ${pluralise(zones.length, "zone")} with LLM endpoints ${agree(known.length - bare.length, "has", "have")} bot protection or a custom rule that blocks or challenges`];
+      if (bare.length > 0) return { status: "fail", summary: `${pluralise(bare.length, "zone")} with LLM endpoints ${agree(bare.length, "has", "have")} neither bot protection nor a custom rule that blocks or challenges.`, evidence: bare, observed };
       if (known.length < zones.length) return notReadable(`Bot and custom rule settings could not be read for ${pluralise(zones.length - known.length, "zone")}.`);
       const labels = labelsUnreadOn(f.zones);
       if (labels) return labels;
-      return { status: "pass", summary: "Every zone with LLM endpoints has bot protection or a custom rule.", evidence: [], observed };
+      return { status: "pass", summary: "Every zone with LLM endpoints has bot protection or a custom rule that blocks or challenges.", evidence: [], observed };
     },
   },
   {

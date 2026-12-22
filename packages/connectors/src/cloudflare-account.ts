@@ -8,6 +8,9 @@ type CfOne<T> = { success: boolean; result: T };
 /** Workers whose settings are read, two requests each. Workers beyond this are listed and marked unread. */
 const MAX_WORKERS = 200;
 
+/** Rule actions that stop or challenge a request. `log` only records it and `skip` lets it past other rules. */
+const ENFORCING_ACTIONS = new Set(["block", "challenge", "js_challenge", "managed_challenge"]);
+
 /**
  * Inventory of AI-related surfaces in a Cloudflare account: Workers (bindings, secret names, routes),
  * zones (LLM-labelled operations, rate limiting and custom rules, Bot Fight Mode) and Access hostnames.
@@ -115,8 +118,8 @@ export const cloudflareAccountConnector: Connector<"cloudflare-account"> = {
         // A 404 on a ruleset entrypoint means "no rules yet", which is readable and empty.
         const ruleset = async (phase: string): Promise<string[] | undefined> => {
           const before = errors.length;
-          const res = await attempt(`GET /zones/${z.id}/rulesets/phases/${phase}/entrypoint`, () => getJson<CfOne<{ rules?: { expression: string; enabled?: boolean }[] }>>(`${API}/zones/${z.id}/rulesets/phases/${phase}/entrypoint`, headers));
-          if (res) return (res.result.rules ?? []).filter((r) => r.enabled !== false).map((r) => r.expression);
+          const res = await attempt(`GET /zones/${z.id}/rulesets/phases/${phase}/entrypoint`, () => getJson<CfOne<{ rules?: { action?: string; expression: string; enabled?: boolean }[] }>>(`${API}/zones/${z.id}/rulesets/phases/${phase}/entrypoint`, headers));
+          if (res) return (res.result.rules ?? []).filter((r) => r.enabled !== false && ENFORCING_ACTIONS.has(String(r.action))).map((r) => r.expression);
           if (errors[before]?.status === 404) {
             errors.splice(before, 1);
             return [];
