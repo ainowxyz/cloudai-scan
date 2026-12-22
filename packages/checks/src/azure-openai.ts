@@ -1,5 +1,5 @@
 import type { AzureOpenAIFacts, CheckDefinition } from "./types.js";
-import { agree, notApplicable, notReadable, pluralise } from "./util.js";
+import { agree, notApplicable, notReadable, pluralise, publicModelName } from "./util.js";
 
 const DOCS_ACCOUNTS = "https://learn.microsoft.com/en-us/rest/api/aiservices/accountmanagement/accounts/list";
 const DOCS_DEPLOYMENTS = "https://learn.microsoft.com/en-us/rest/api/aiservices/accountmanagement/deployments/list";
@@ -248,9 +248,13 @@ export const azureOpenAIChecks: CheckDefinition<AzureOpenAIFacts>[] = [
       if (unreadable.length === f.accounts.length) return notReadable("Deployments could not be read for any Azure OpenAI account.");
       const rows: { name: string; values: (string | null)[] }[] = [];
       const observed: string[] = [];
+      const fineTuned: string[] = [];
       for (const account of f.accounts) {
         for (const d of account.deployments ?? []) {
-          const modelLabel = d.modelVersion ? `${d.modelName} (${d.modelVersion})` : d.modelName;
+          const model = publicModelName(d.modelName);
+          if (model !== d.modelName) fineTuned.push(`${account.name}/${d.name}: ${d.modelName}`);
+          // A fine-tuned model's version is the customer's own numbering, so it is left out with the name.
+          const modelLabel = model === d.modelName && d.modelVersion ? `${model} (${d.modelVersion})` : model;
           rows.push({ name: modelLabel, values: [d.skuName ?? null, account.location] });
           observed.push(`${modelLabel} (${d.skuName ?? "unknown SKU"}, ${account.location})`);
         }
@@ -264,7 +268,7 @@ export const azureOpenAIChecks: CheckDefinition<AzureOpenAIFacts>[] = [
       return {
         status: "pass",
         summary: `${pluralise(rows.length, "model deployment")} found across ${pluralise(readableCount, "readable Azure OpenAI account")}${partialNote}.`,
-        evidence: [],
+        evidence: fineTuned.slice(0, 50),
         observed: [
           ...[...new Set(observed)].slice(0, 49),
           ...(unreadable.length > 0 ? [`${pluralise(unreadable.length, "Azure OpenAI account")} could not be inventoried`] : []),

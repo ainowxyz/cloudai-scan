@@ -270,12 +270,15 @@ export const awsBedrockConnector: Connector<"aws-bedrock"> = {
       }
     }
 
+    // The account's own profiles only. Without the type, AWS lists its cross-region profiles, which every account has.
     const profilesRaw = await attempt("GET /inference-profiles", () =>
-      bedrockListAll<any>(parsed, "/inference-profiles", "inferenceProfileSummaries", now),
+      bedrockListAll<any>(parsed, "/inference-profiles?type=APPLICATION", "inferenceProfileSummaries", now),
     );
     const inferenceProfiles = profilesRaw?.map((p: any) => ({
       id: String(p?.inferenceProfileId ?? p?.inferenceProfileName ?? ""),
       type: p?.type ? String(p.type) : null,
+      name: p?.inferenceProfileName ? String(p.inferenceProfileName) : null,
+      modelArns: (Array.isArray(p?.models) ? p.models : []).map((m: any) => String(m?.modelArn ?? "")).filter(Boolean),
     }));
 
     const provisionedRaw = await attempt("GET /provisioned-model-throughputs", () =>
@@ -284,6 +287,8 @@ export const awsBedrockConnector: Connector<"aws-bedrock"> = {
     const provisionedThroughputs = provisionedRaw?.map((pt: any) => ({
       modelArn: String(pt?.modelArn ?? pt?.provisionedModelName ?? ""),
       status: pt?.status ? String(pt.status) : null,
+      name: pt?.provisionedModelName ? String(pt.provisionedModelName) : null,
+      foundationModelArn: pt?.foundationModelArn ? String(pt.foundationModelArn) : null,
     }));
 
     const facts: AwsBedrockFacts = {

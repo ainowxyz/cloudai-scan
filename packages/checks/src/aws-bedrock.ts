@@ -6,6 +6,14 @@ const DOCS_GUARDRAILS = "https://docs.aws.amazon.com/bedrock/latest/APIReference
 const DOCS_CUSTOM = "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_GetCustomModel.html";
 const DOCS_PROFILES = "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_ListInferenceProfiles.html";
 
+/**
+ * The foundation model an ARN names, or null. Only AWS's own models have no account ID in their ARN. Any other
+ * ARN (custom model, inference profile, provisioned model) carries the account ID and names the customer chose.
+ */
+function foundationModel(arn: string | null): string | null {
+  return /^arn:aws[\w-]*:bedrock:[\w-]+::foundation-model\/([\w.:-]+)$/.exec(arn ?? "")?.[1] ?? null;
+}
+
 export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
   {
     id: "BDK-001",
@@ -193,13 +201,13 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
   {
     id: "BDK-006",
     provider: "aws-bedrock",
-    title: "Active inference profiles, provisioned throughput and custom models",
-    description: "Lists active inference profiles, provisioned model throughputs and custom models in the connected AWS region.",
+    title: "Application inference profiles, provisioned throughput and custom models",
+    description: "Lists the account's application inference profiles, provisioned model throughputs and custom models in the connected AWS region, counted by foundation model.",
     severity: "info",
-    source: "GET /inference-profiles; GET /provisioned-model-throughputs; GET /custom-models",
+    source: "GET /inference-profiles?type=APPLICATION; GET /provisioned-model-throughputs; GET /custom-models",
     docsUrl: DOCS_PROFILES,
-    limits: "Inventory only for the connected region. Does not list on-demand foundation model calls that do not use an inference profile.",
-    remediation: "Review active inference profiles, provisioned models and custom models in Amazon Bedrock.",
+    limits: "Inventory only for the connected region. Does not list calls made to a foundation model on demand or through an AWS cross-region inference profile. Names chosen in the AWS account are not shown.",
+    remediation: "Review application inference profiles, provisioned models and custom models in Amazon Bedrock.",
     answers: [
       { framework: "generic-ai", itemId: "GAI-03" },
       { framework: "generic-ai", itemId: "GAI-10" },
@@ -213,36 +221,53 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
       if (missingCategories.length === 3) {
         return notReadable("Inference profiles, provisioned throughputs and custom models could not be read with this IAM credential.");
       }
-      const rows: { name: string; values: (string | null)[] }[] = [];
-      const observed: string[] = [];
-      for (const p of f.inferenceProfiles ?? []) {
-        rows.push({ name: p.id, values: ["Inference profile", p.type ?? null, f.region] });
-        observed.push(`${p.id} (inference profile, ${f.region})`);
-      }
-      for (const pt of f.provisionedThroughputs ?? []) {
-        rows.push({ name: pt.modelArn, values: ["Provisioned throughput", pt.status ?? null, f.region] });
-        observed.push(`${pt.modelArn} (provisioned throughput, ${f.region})`);
-      }
-      for (const cm of f.customModels ?? []) {
-        rows.push({ name: cm.name, values: ["Custom model", cm.baseModelArn ?? null, f.region] });
-        observed.push(`${cm.name} (custom model, ${f.region})`);
-      }
-      if (rows.length === 0) {
+      // Custom models come first, so that a cut list still has them. `detail` carries names and ARNs: evidence only.
+      const resources = [
+        ...(f.customModels ?? []).map((m) => ({
+          kind: "Custom model",
+          arns: [m.baseModelArn],
+          detail: `${m.name} (custom model${m.baseModelArn ? `, base ${m.baseModelArn}` : ""})`,
+        })),
+        ...(f.provisionedThroughputs ?? []).map((p) => ({
+          kind: "Provisioned throughput",
+          arns: [p.foundationModelArn ?? p.modelArn],
+          detail: `${p.name ?? "unnamed"} (provisioned throughput, ${p.modelArn})`,
+        })),
+        ...(f.inferenceProfiles ?? []).map((p) => ({
+          kind: "Application inference profile",
+          arns: p.modelArns ?? [],
+          detail: `${p.name ?? "unnamed"} (application inference profile, ${p.id})`,
+        })),
+      ];
+      if (resources.length === 0) {
         if (missingCategories.length > 0) {
           return notReadable(`Could not read ${missingCategories.join(", ")} in ${f.region}.`);
         }
-        return notApplicable(`No inference profiles, provisioned throughputs or custom models found in ${f.region}.`);
+        return notApplicable(`No application inference profiles, provisioned throughputs or custom models found in ${f.region}.`);
       }
+      const groups = new Map<string, { kind: string; model: string | null; count: number }>();
+      for (const r of resources) {
+        const model = [...new Set(r.arns.map(foundationModel).filter(Boolean))].join(", ") || null;
+        const key = `${r.kind} ${model}`;
+        const group = groups.get(key) ?? { kind: r.kind, model, count: 0 };
+        group.count++;
+        groups.set(key, group);
+      }
+      const listed = [...groups.values()].slice(0, 49);
       const partialNote = missingCategories.length > 0 ? ` (${missingCategories.join(", ")} not readable)` : "";
       return {
         status: "pass",
-        summary: `${pluralise(rows.length, "Bedrock model resource")} found in ${f.region}${partialNote}.`,
-        evidence: [],
+        summary: `${pluralise(resources.length, "Bedrock model resource")} found in ${f.region}${partialNote}.`,
+        evidence: resources.slice(0, 50).map((r) => r.detail),
         observed: [
-          ...[...new Set(observed)].slice(0, 49),
+          ...listed.map((g) => `${pluralise(g.count, g.kind.toLowerCase())}${g.model ? ` on ${g.model}` : ""} in ${f.region}`),
           ...(missingCategories.length > 0 ? [`Not readable: ${missingCategories.join(", ")}`] : []),
         ],
-        table: { subject: "Resource", columns: ["Kind", "Detail", "Region"], rows: rows.slice(0, 50) },
+        table: {
+          subject: "Foundation model",
+          columns: ["Kind", "Count", "Region"],
+          rows: listed.map((g) => ({ name: g.model ?? "Not named", values: [g.kind, String(g.count), f.region] })),
+        },
       };
     },
   },

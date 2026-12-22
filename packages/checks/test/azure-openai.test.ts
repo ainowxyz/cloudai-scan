@@ -102,4 +102,21 @@ describe("Azure OpenAI checks (AZO-001..AZO-006)", () => {
       expect(res.get(id)?.status, id).toBe("not_applicable");
     }
   });
+
+  it("AZO-006 publishes the base of a fine-tuned model, not the name the customer gave it", () => {
+    const ft = "gpt-4o-mini-2024-07-18.ft-0a1b2c3d4e5f-contoso-claims";
+    const res = byId({
+      accounts: [
+        {
+          ...passingAccount,
+          deployments: [{ name: "claims", modelName: ft, modelVersion: "1", skuName: "Standard", raiPolicyName: null }],
+        },
+      ],
+      collectedAt: "2026-12-21T00:00:00Z",
+    }).get("AZO-006")!;
+    expect(JSON.stringify([res.summary, res.observed, res.table])).not.toContain("contoso");
+    expect(res.observed).toEqual(["gpt-4o-mini-2024-07-18 (fine-tuned) (Standard, uksouth)"]);
+    expect(res.table?.rows).toEqual([{ name: "gpt-4o-mini-2024-07-18 (fine-tuned)", values: ["Standard", "uksouth"] }]);
+    expect(res.evidence).toEqual([`aoai-prod/claims: ${ft}`]);
+  });
 });

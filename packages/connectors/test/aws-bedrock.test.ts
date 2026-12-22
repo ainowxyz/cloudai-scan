@@ -140,6 +140,7 @@ describe("awsBedrockConnector verify and collect", () => {
             { status: 200 },
           );
         }
+        // As AWS answers: without a type it lists its own cross-region profiles, not the account's.
         if (url.endsWith("/inference-profiles")) {
           return new Response(
             JSON.stringify({
@@ -148,8 +149,42 @@ describe("awsBedrockConnector verify and collect", () => {
             { status: 200 },
           );
         }
+        if (url.endsWith("/inference-profiles?type=APPLICATION")) {
+          return new Response(
+            JSON.stringify({
+              inferenceProfileSummaries: [
+                {
+                  inferenceProfileId: "ab12cd34ef56",
+                  inferenceProfileName: "claims-team",
+                  type: "APPLICATION",
+                  models: [{ modelArn: "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-3-haiku-20240307-v1:0" }],
+                },
+              ],
+              nextToken: "page2",
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith("/inference-profiles?type=APPLICATION&nextToken=page2")) {
+          return new Response(
+            JSON.stringify({ inferenceProfileSummaries: [{ inferenceProfileId: "gh78", type: "APPLICATION" }] }),
+            { status: 200 },
+          );
+        }
         if (url.endsWith("/provisioned-model-throughputs")) {
-          return new Response(JSON.stringify({ provisionedModelSummaries: [] }), { status: 200 });
+          return new Response(
+            JSON.stringify({
+              provisionedModelSummaries: [
+                {
+                  provisionedModelName: "claims-pt",
+                  modelArn: "arn:aws:bedrock:us-east-1:123456789012:custom-model/base/abc",
+                  foundationModelArn: "arn:aws:bedrock:us-east-1::foundation-model/amazon.titan-text-express-v1",
+                  status: "InService",
+                },
+              ],
+            }),
+            { status: 200 },
+          );
         }
         return new Response("not found", { status: 404 });
       }),
@@ -174,6 +209,23 @@ describe("awsBedrockConnector verify and collect", () => {
     ]);
     expect(collected.facts.customModels).toEqual([{ name: "acme-ft", baseModelArn: "base-1", hasKmsKey: true }]);
     expect(collected.facts.customizationJobs).toEqual([{ name: "ft-job", hasKmsKey: true, hasVpcConfig: true }]);
+    expect(collected.facts.inferenceProfiles).toEqual([
+      {
+        id: "ab12cd34ef56",
+        type: "APPLICATION",
+        name: "claims-team",
+        modelArns: ["arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-3-haiku-20240307-v1:0"],
+      },
+      { id: "gh78", type: "APPLICATION", name: null, modelArns: [] },
+    ]);
+    expect(collected.facts.provisionedThroughputs).toEqual([
+      {
+        modelArn: "arn:aws:bedrock:us-east-1:123456789012:custom-model/base/abc",
+        status: "InService",
+        name: "claims-pt",
+        foundationModelArn: "arn:aws:bedrock:us-east-1::foundation-model/amazon.titan-text-express-v1",
+      },
+    ]);
   });
 
   it("ignores detect-only (action NONE) and disabled guardrail filters across content, topic, and sensitive-info policies", async () => {
@@ -231,7 +283,8 @@ describe("awsBedrockConnector verify and collect", () => {
         if (url.endsWith("/custom-models")) return new Response(JSON.stringify({ modelSummaries: [] }), { status: 200 });
         if (url.endsWith("/model-customization-jobs"))
           return new Response(JSON.stringify({ modelCustomizationJobSummaries: [] }), { status: 200 });
-        if (url.endsWith("/inference-profiles")) return new Response(JSON.stringify({ inferenceProfileSummaries: [] }), { status: 200 });
+        if (url.endsWith("/inference-profiles?type=APPLICATION"))
+          return new Response(JSON.stringify({ inferenceProfileSummaries: [] }), { status: 200 });
         if (url.endsWith("/provisioned-model-throughputs"))
           return new Response(JSON.stringify({ provisionedModelSummaries: [] }), { status: 200 });
         return new Response("not found", { status: 404 });

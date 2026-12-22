@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+Rules version 2026.12.3. (2026.12.2 added Azure OpenAI, AZO-001 to AZO-006, and AWS Bedrock, BDK-001 to BDK-006.) BDK-006 changes what it lists and can change its result; the other changes below only change which names are published.
+
+- BDK-006 lists the account's own application inference profiles (`type=APPLICATION`). It listed AWS's cross-region profiles, which every account has, as the company's model resources. A region with nothing of the account's own is now Not applicable, not Pass.
+- BDK-006 publishes counts and foundation model names only. The names of custom models, profiles and provisioned throughput, and ARNs (which can carry the AWS account ID), are in evidence only. Its table has one row per kind and foundation model, and custom models come first.
+- AZO-006, OAI-009, OAI-010 and AIG-007 publish a fine-tuned model as its base model followed by "(fine-tuned)", not as an ID that carries a name the customer chose.
+
 ## 0.2.7 — 2026-12-12
 
 Rules version 2026.12.1. Corrections from checking live accounts and from review. Rule outcomes change for WRK-003, WRK-004, ZONE-001 and ZONE-002; AIG-005 keeps its outcomes and changes its wording.

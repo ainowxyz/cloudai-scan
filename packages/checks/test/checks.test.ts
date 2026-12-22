@@ -147,6 +147,21 @@ describe("openai", () => {
     expect(status(f, "OAI-009").observed).toEqual(["gpt-4o-mini: 2 requests per minute"]);
   });
 
+  it("publishes the base of a fine-tuned model, not the organization or suffix in its ID", () => {
+    const used = ["ft:gpt-4o-mini-2024-07-18:northwind:contoso-claims:9Aa", "ft:gpt-4o-mini-2024-07-18:northwind:contoso-support:9Bb"];
+    const f = openai({
+      modelsUsed30d: used,
+      projects: [project({ rateLimits: [{ model: used[0]!, maxRequestsPer1Minute: 1 }, { model: used[1]!, maxRequestsPer1Minute: 3 }] })],
+    });
+    expect(status(f, "OAI-010").summary).toBe("2 models used in the last 30 days.");
+    expect(status(f, "OAI-010").observed).toEqual(["Models called in the last 30 days: gpt-4o-mini-2024-07-18 (fine-tuned)"]);
+    expect(status(f, "OAI-009").observed).toEqual(["gpt-4o-mini-2024-07-18 (fine-tuned): 1 to 3 requests per minute"]);
+    for (const id of ["OAI-009", "OAI-010"]) {
+      const r = status(f, id);
+      expect(JSON.stringify([r.summary, r.observed, r.table]), id).not.toMatch(/contoso|northwind/);
+    }
+  });
+
   it("OpenAI saying no limit and no model permissions exist is a fail, not an unreadable setting", () => {
     const f = openai({ orgSpendLimitCents: 0, projects: [project({ spendLimitCents: 0, modelPermissions: { mode: "none", modelCount: 0 } })] });
     expect(status(f, "OAI-004").status).toBe("fail");
@@ -206,6 +221,11 @@ describe("ai gateway", () => {
     expect(by(f, "AIG-001").status).toBe("fail");
     expect(by(f, "AIG-005").status).toBe("not_applicable");
     expect(scoreResults(runChecks("cloudflare-ai-gateway", f)).score).toBeLessThan(30);
+  });
+
+  it("lists a fine-tuned model in gateway traffic by its base model", () => {
+    const f: AIGatewayFacts = { usage30d: [{ gateway: "default", provider: "openai", model: "ft:gpt-4o:northwind:contoso:9Aa", requests: 1 }], collectedAt: NOW };
+    expect(by(f, "AIG-007").observed[1]).toBe("Models in gateway traffic, last 30 days: openai/gpt-4o (fine-tuned)");
   });
 
   it("publishes the rate limit value", () => {

@@ -1,5 +1,5 @@
 import type { AIGatewayFacts, CheckDefinition } from "./types.js";
-import { agree, notApplicable, notReadable, num, pluralise, ofTotal } from "./util.js";
+import { agree, notApplicable, notReadable, num, pluralise, publicModelName, ofTotal } from "./util.js";
 
 const API_DOCS = "https://developers.cloudflare.com/api/resources/ai_gateway/methods/get/";
 const LIST = "GET /accounts/{account_id}/ai-gateway/gateways";
@@ -162,7 +162,7 @@ export const aiGatewayChecks: CheckDefinition<AIGatewayFacts>[] = [
     evaluate: (f) => {
       if (f.usage30d === undefined) return notReadable("AI Gateway analytics could not be read with this API token.");
       const providers = [...new Set(f.usage30d.map((u) => u.provider))];
-      const pairs = [...new Set(f.usage30d.map((u) => `${u.provider}/${u.model}`))];
+      const pairs = [...new Set(f.usage30d.map((u) => `${u.provider}/${publicModelName(u.model)}`))];
       if (pairs.length === 0) return { status: "pass", summary: "No traffic went through AI Gateway in the last 30 days.", evidence: [], observed: ["No gateway traffic in the last 30 days"] };
       return {
         status: "pass",

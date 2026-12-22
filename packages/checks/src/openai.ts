@@ -1,5 +1,5 @@
 import type { CheckDefinition, OpenAIApiKeyFact, OpenAIFacts, OpenAIProjectFact } from "./types.js";
-import { agree, daysBetween, notApplicable, notReadable, num, olderThanDays, pluralise, tally, ofTotal } from "./util.js";
+import { agree, daysBetween, notApplicable, notReadable, num, olderThanDays, pluralise, publicModelName, tally, ofTotal } from "./util.js";
 
 const UNUSED_DAYS = 90;
 const OLD_KEY_DAYS = 365;
@@ -250,11 +250,12 @@ export const openaiChecks: CheckDefinition<OpenAIFacts>[] = [
       if (limits.length === 0) return projects.some((p) => p.rateLimits === undefined) ? notReadable("Project rate limits could not be read with this admin key.") : notApplicable("No project rate limits were returned.");
       // A partial usage read would hide models that were used, so only a complete one narrows the list.
       const used = f.modelsUsed30dUnread?.length ? undefined : f.modelsUsed30d;
-      const models = [...new Set(limits.map((l) => l.model))].filter((m) => !used || used.some((u) => sameModel(u, m)));
+      // Matched on the full ID, listed by the publishable name: fine-tunes of one base model share a row.
+      const models = [...new Set(limits.map((l) => l.model).filter((m) => !used || used.some((u) => sameModel(u, m))).map(publicModelName))];
       const range = (xs: number[]) => (xs.length === 0 ? null : Math.min(...xs) === Math.max(...xs) ? num(xs[0]!) : `${num(Math.min(...xs))} to ${num(Math.max(...xs))}`);
       // One row per model. The sentence form and the table are built from the same two values, so they cannot disagree.
       const perModel = models.slice(0, 12).map((m) => {
-        const rows = limits.filter((l) => l.model === m);
+        const rows = limits.filter((l) => publicModelName(l.model) === m);
         const rpm = range(rows.map((r) => r.maxRequestsPer1Minute).filter((x): x is number => typeof x === "number"));
         const tpm = range(rows.map((r) => r.maxTokensPer1Minute).filter((x): x is number => typeof x === "number"));
         return { name: m, values: [rpm, tpm] };
@@ -279,13 +280,14 @@ export const openaiChecks: CheckDefinition<OpenAIFacts>[] = [
     evaluate: (f) => {
       if (f.modelsUsed30d === undefined) return notReadable("Usage data could not be read with this admin key.");
       const unread = f.modelsUsed30dUnread ?? [];
+      const listed = `Models called in the last 30 days: ${[...new Set(f.modelsUsed30d.map(publicModelName))].slice(0, 25).join(", ")}`;
       if (unread.length > 0) {
         const gap = `${unread.join(" and ")} usage could not be read`;
         if (f.modelsUsed30d.length === 0) return notReadable(`No models in the usage data that could be read; ${gap}.`);
-        return { status: "pass", summary: `${pluralise(f.modelsUsed30d.length, "model")} used in the last 30 days; ${gap}, so the list may be incomplete.`, evidence: [], observed: [`Models called in the last 30 days: ${f.modelsUsed30d.slice(0, 25).join(", ")}`, `Not read: ${unread.join(" and ")} usage`] };
+        return { status: "pass", summary: `${pluralise(f.modelsUsed30d.length, "model")} used in the last 30 days; ${gap}, so the list may be incomplete.`, evidence: [], observed: [listed, `Not read: ${unread.join(" and ")} usage`] };
       }
       if (f.modelsUsed30d.length === 0) return { status: "pass", summary: "No model usage was recorded in the last 30 days.", evidence: [], observed: ["No models called in the last 30 days"] };
-      return { status: "pass", summary: `${pluralise(f.modelsUsed30d.length, "model")} used in the last 30 days.`, evidence: [], observed: [`Models called in the last 30 days: ${f.modelsUsed30d.slice(0, 25).join(", ")}`] };
+      return { status: "pass", summary: `${pluralise(f.modelsUsed30d.length, "model")} used in the last 30 days.`, evidence: [], observed: [listed] };
     },
   },
   {
