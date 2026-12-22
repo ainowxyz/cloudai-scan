@@ -220,6 +220,11 @@ describe("provider SDK imports", () => {
     expect((await sdkRule(file, source)).status).toBe("not_applicable");
   });
 
+  it("counts an MCP package loaded with import() as MCP server code", async () => {
+    await writeFile(path.join(dir, "mcp.ts"), `export const load = () => import("@cloudflare/mcp-agent");`);
+    expect(runChecks("repo", await scanRepo(dir)).find((r) => r.id === "REPO-005")!.status).toBe("fail");
+  });
+
   it("takes a base URL from the AI binding as a gateway reference", async () => {
     const source = `import { createOpenAI } from "@ai-sdk/openai";\nconst openai = createOpenAI({ baseURL: await env.AI.gateway("my-gw").getUrl("openai") });`;
     expect((await sdkRule("binding.ts", source)).status).toBe("pass");
