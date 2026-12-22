@@ -9,9 +9,31 @@ const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".wrangler",
 const MAX_FILES = 5000;
 const MAX_BYTES = 512 * 1024;
 
-const IMPORT_RE = /(?:^|\n)\s*(?:import\s+(?:[^'"]*?\s+from\s+)?|export\s+[^'"]*?\s+from\s+)['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)|(?<![.\w$])import\(\s*['"]([^'"]+)['"]\s*[,)]|^\s*(?:from|import)\s+([A-Za-z_][\w.]*)/gm;
-/** A Python import statement: the module after `from`, if any, and the names after `import`. */
-const PY_IMPORT_RE = /^[ \t\f\uFEFF]*(?:from[ \t]+([A-Za-z_][\w.]*)[ \t]+)?import\b[ \t]*(\([^)]*\)|[^\n;]+)/gm;
+// The patterns below run over whole files, and a scan must not take longer than the files' size calls for: whatever a
+// failed match has read, a later one must not read again.
+/** Space that does not end a line. `\s` does, so a pattern tried at every line would reread the blank lines under each. */
+const IN_LINE = String.raw`[^\S\r\n\u2028\u2029]*`;
+/**
+ * What stands before the `from` of an import or export statement. It holds no quote, and it stops where the next such
+ * statement starts, so statements that never reach a `from` do not each read on to the end of the file.
+ */
+const CLAUSE = String.raw`(?:(?!^${IN_LINE}(?:import|export)\s)[^'"])*?\sfrom(?=\s)`;
+const IMPORT_RE = new RegExp(
+  [
+    // import … from "x", import "x", export … from "x"
+    String.raw`^${IN_LINE}(?:import(?=\s)(?:${CLAUSE})?|export(?=\s)${CLAUSE})\s*['"]([^'"]+)['"]`,
+    String.raw`require\(\s*['"]([^'"]+)['"]\s*\)`,
+    String.raw`(?<![.\w$])import\(\s*['"]([^'"]+)['"]\s*[,)]`,
+    // A name with no quotes, as in Go's `import openai "…"`.
+    String.raw`^${IN_LINE}(?:from|import)\s+([A-Za-z_][\w.]*)`,
+  ].join("|"),
+  "gm",
+);
+/**
+ * A Python import statement: the module after `from`, if any, and the names after `import`. A bracketed list holds only
+ * names, commas and space, so one that is never closed is given up at the next bracket, not at the end of the file.
+ */
+const PY_IMPORT_RE = /^[ \t\f\uFEFF]*(?:from[ \t]+([A-Za-z_][\w.]*)[ \t]+)?import\b[ \t]*(\([\w\s.,]*\)|[^\n;]+)/gm;
 const PY_NAME_RE = /^(?:\*|[A-Za-z_][\w.]*(?:\s+as\s+[A-Za-z_]\w*)?)$/;
 const HOST_RE = /https?:\/\/([a-z0-9.-]+\.[a-z]{2,})(?::\d+)?/gi;
 const AI_RUN_RE = /\b(?:env|ctx\.env|c\.env|this\.env)\.AI\.run\s*\(/;

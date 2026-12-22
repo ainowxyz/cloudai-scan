@@ -220,6 +220,34 @@ describe("provider SDK imports", () => {
     expect((await sdkRule(file, source)).status).toBe("not_applicable");
   });
 
+  it.each([
+    ["clause.ts", `import {\n  OpenAI,\n  toFile, // (for uploads); size = 1\n} from "openai";`],
+    ["split.ts", `import\n  OpenAI\nfrom\n  "openai";`],
+    ["reexport.ts", `export const a = 1\nexport * from "openai";`],
+    ["types_export.ts", `export type {\n  ChatModel,\n} from "openai";`],
+    ["side_effect.ts", `export const a = 1\nimport "openai";`],
+    ["indented.ts", `export default 1\n\n\n    import OpenAI from "openai";`],
+    ["crlf.ts", `export const a = 1\r\n\r\nimport OpenAI from "openai";\r\n`],
+    ["alias.go", `import openai "example.com/go-openai"`],
+  ])("reads the statement in %s", async (file, source) => {
+    expect((await sdkRule(file, source)).status).toBe("fail");
+  });
+
+  // Each line or space here once made the rest of the file be read again, which took minutes for a file within the size limit.
+  it.each([
+    ["Python lists that are never closed", "a.py", "import(\n".repeat(24_000), "import openai"],
+    ["export lines with no from", "a.ts", "export a\n".repeat(20_000), `import OpenAI from "openai";`],
+    ["blank lines", "a.ts", `${"\n".repeat(30_000)}x`, `import OpenAI from "openai";`],
+    ["a long run of spaces", "a.ts", `import ${" ".repeat(3000)}`, `import OpenAI from "openai";`],
+  ])("scans a file of %s in time that grows with its size", async (_what, file, filler, statement) => {
+    // The filler comes last: a statement after it would end the first pass there, and nothing would be read twice.
+    await writeFile(path.join(dir, file), `${statement}\n${filler}`);
+    const started = performance.now();
+    const facts = await scanRepo(dir);
+    expect(performance.now() - started).toBeLessThan(2000);
+    expect(facts.files[0]!.imports).toContain("openai");
+  });
+
   it("counts an MCP package loaded with import() as MCP server code", async () => {
     await writeFile(path.join(dir, "mcp.ts"), `export const load = () => import("@cloudflare/mcp-agent");`);
     expect(runChecks("repo", await scanRepo(dir)).find((r) => r.id === "REPO-005")!.status).toBe("fail");
