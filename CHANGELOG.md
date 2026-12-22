@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- CLI: `account` exits 2 when no check could be settled for the AI Gateway or for the account inventory: the token is rejected, lacks the permissions, or every read failed. It exited 0 before, so a CI job with an expired token stayed green. `--fail-on none` does not change this; a token that only reads AI Gateway needs `--only-gateway`.
+
 ## 0.2.7 — 2026-12-12
 
 Rules version 2026.12.1. Corrections from checking live accounts and from review. Rule outcomes change for WRK-003, WRK-004, ZONE-001 and ZONE-002; AIG-005 keeps its outcomes and changes its wording.

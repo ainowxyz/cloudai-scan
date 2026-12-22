@@ -101,3 +101,63 @@ describe("wrangler environments", () => {
     ]);
   });
 });
+
+describe("account scan exit code", () => {
+  type Answer = { status?: number; body: unknown };
+  const cloudflare = (answer: (url: string) => Answer | undefined) =>
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const r = answer(url) ?? emptyAccount(url);
+      return new Response(JSON.stringify(r.body), { status: r.status ?? 200 });
+    });
+  /** A token that reads everything, on an account with nothing in it. */
+  const emptyAccount = (url: string): Answer => {
+    if (url.endsWith("/user/tokens/verify")) return { body: { result: { status: "active" } } };
+    if (url.endsWith("/graphql")) return { body: { data: { viewer: { accounts: [{ aiGatewayRequestsAdaptiveGroups: [] }] } } } };
+    return { body: { success: true, result: [], result_info: { total_pages: 0 } } };
+  };
+  const refused: Answer = { status: 403, body: { errors: [{ message: "Authentication error" }] } };
+  const inventory = (url: string) => !url.includes("/ai-gateway/") && !url.endsWith("/graphql") && !url.endsWith("/tokens/verify");
+  const openGateway = (url: string): Answer | undefined =>
+    url.includes("/ai-gateway/gateways?") ? { body: { success: true, result: [{ id: "gw", authentication: false }], result_info: { total_pages: 1 } } } : undefined;
+  const account = (...extra: string[]) => main(["account", "--token", "test-token", "--account", "abc", ...extra]);
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("exits 0 when the account was read and nothing fails", async () => {
+    cloudflare(() => undefined);
+    expect(await account()).toBe(0);
+    expect(err).toBe("");
+  });
+
+  it("exits 2 when the token is rejected, whatever --fail-on says", async () => {
+    cloudflare(() => ({ status: 401, body: { errors: [{ message: "Invalid API Token" }] } }));
+    expect(await account()).toBe(2);
+    expect(await account("--fail-on", "none")).toBe(2);
+    expect(err).toMatch(/No check could be settled for: AI Gateway, Account inventory\./);
+  });
+
+  it("exits 2 when a token is accepted but every other request is refused", async () => {
+    cloudflare((url) => {
+      if (url.endsWith("/workers/scripts")) return { body: { success: true, result: [{ id: "api" }] } };
+      return inventory(url) ? refused : undefined;
+    });
+    out = "";
+    expect(await account("--json")).toBe(2);
+    expect(JSON.parse(out).sections).toHaveLength(2);
+    expect(err).toMatch(/No check could be settled for: Account inventory \(1 Workers, unreadable zones\)\./);
+  });
+
+  it("exits 0 for a token that only reads AI Gateway when only the gateway checks are asked for", async () => {
+    cloudflare((url) => (inventory(url) ? refused : undefined));
+    expect(await account("--only-gateway")).toBe(0);
+    expect(await account()).toBe(2);
+  });
+
+  it("still exits 1 for a failing check when the other part could not be read", async () => {
+    cloudflare((url) => openGateway(url) ?? (inventory(url) ? refused : undefined));
+    expect(await account()).toBe(1);
+    // Nothing fails under --fail-on none, but the part not read still does.
+    expect(await account("--fail-on", "none")).toBe(2);
+  });
+});

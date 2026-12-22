@@ -80,6 +80,8 @@ The connectors can only send `GET` requests to `api.openai.com/v1/organization`,
 
 `--fail-on high|medium|low|none` sets the exit-code threshold; `--json` prints machine-readable output.
 
+Exit code 1 means a check failed at or above the threshold. Exit code 2 means the scan could not run, or `account` could settle no check for the AI Gateway or for the account inventory, for example because the token is invalid, expired or missing permissions. `--fail-on none` does not turn that into a success. For a token that only reads AI Gateway, add `--only-gateway`.
+
 ## Why
 
 AI Gateway, Access, rate limiting and Workers Logs are all free. Most AI incidents on Workers are a Worker that calls a provider directly with a key in a secret, an MCP server nobody put behind Access, or an LLM endpoint with no rate limit. This tool finds those in a minute.

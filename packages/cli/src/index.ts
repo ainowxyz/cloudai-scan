@@ -1,6 +1,6 @@
 import { CHECKS_VERSION, runChecks, type Severity } from "@cloudaisecurity/checks";
 import { cloudflareAccountConnector, cloudflareAiGatewayConnector } from "@cloudaisecurity/connectors";
-import { renderJson, renderText, worstFailure, type Section } from "./report.js";
+import { renderJson, renderText, unsettledSections, worstFailure, type Section } from "./report.js";
 import { scanRepo } from "./repo-scan.js";
 
 const HELP = `cloudai-scan — find ungoverned AI usage on Cloudflare
@@ -16,6 +16,13 @@ Options:
   --fail-on <high|medium|low|none>    Exit 1 when a failing check is at least this severe (default: high)
   --only-gateway                      Account mode: only AI Gateway checks
   --token <t> --account <id>          Credentials for account mode
+
+Exit codes:
+  0  no failing check at or above --fail-on
+  1  a failing check at or above --fail-on
+  2  the scan could not run, or in account mode no check could be settled for the AI Gateway or the account
+     inventory (token rejected or missing permissions). --fail-on does not change this. For a token that only
+     reads AI Gateway, add --only-gateway.
 
 Token scope for account mode (read-only):
   Account: Workers Scripts Read, AI Gateway Read, Account Analytics Read, Access: Apps and Policies Read
@@ -98,5 +105,11 @@ export async function main(argv: string[]): Promise<number> {
   process.stdout.write((json ? renderJson(sections, CHECKS_VERSION) : renderText(sections, CHECKS_VERSION)) + "\n");
   const worst = worstFailure(sections);
   if (failOn !== "none" && worst && SEVERITY_RANK[worst] <= SEVERITY_RANK[failOn]) return 1;
+  // An expired or under-scoped token must not let a CI job pass, whatever --fail-on says.
+  const unsettled = cmd === "account" ? unsettledSections(sections) : [];
+  if (unsettled.length > 0) {
+    process.stderr.write(`No check could be settled for: ${unsettled.map((s) => s.title).join(", ")}. Check the API token, its permissions and the account ID.\n`);
+    return 2;
+  }
   return 0;
 }

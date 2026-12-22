@@ -59,3 +59,8 @@ export function worstFailure(sections: Section[]): Severity | null {
   for (const s of sections) for (const r of s.results) if (r.status === "fail" && (worst === null || ORDER[r.severity] < ORDER[worst])) worst = r.severity;
   return worst;
 }
+
+/** Sections in which no check could be settled. Inventory lines (info) are not checks. Nothing read is not a clean result. */
+export function unsettledSections(sections: Section[]): Section[] {
+  return sections.filter((s) => s.results.every((r) => r.severity === "info" || r.status === "unverifiable"));
+}
