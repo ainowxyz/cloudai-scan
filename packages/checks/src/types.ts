@@ -200,9 +200,9 @@ export interface ZoneFact {
   llmOperationCount?: number;
   /** The labelled operations themselves, when the API returned them. undefined = the list could not be read. */
   llmOperations?: { method: string; host: string; endpoint: string }[];
-  /** Rule expressions in the http_ratelimit phase. undefined = not readable. */
+  /** Expressions of the enabled http_ratelimit rules that block or challenge. undefined = not readable. */
   rateLimitExpressions?: string[];
-  /** Rule expressions in the http_request_firewall_custom phase. undefined = not readable. */
+  /** Expressions of the enabled http_request_firewall_custom rules that block or challenge. undefined = not readable. */
   customRuleExpressions?: string[];
   botFightMode?: boolean;
 }
