@@ -283,9 +283,11 @@ export const azureOpenAIChecks: CheckDefinition<AzureOpenAIFacts>[] = [
         table: {
           subject: "Model",
           columns: ["SKU", "Region"],
+          // A model on more than one line also carries its SKU and region, so that no two rows have the same name.
           rows: lines.slice(0, 50).map(([, of]) => {
             const { modelLabel, sku, location } = of[0]!;
-            return { name: counted(modelLabel, of.length), values: [sku, anyRegion(sku) ? `${location} (may be processed in any region)` : location] };
+            const shared = lines.filter(([, other]) => other[0]!.modelLabel === modelLabel).length > 1;
+            return { name: `${counted(modelLabel, of.length)}${shared ? ` (${sku ?? "unknown SKU"}, ${location})` : ""}`, values: [sku, anyRegion(sku) ? `${location} (may be processed in any region)` : location] };
           }),
         },
       };

@@ -64,6 +64,12 @@ describe("Azure OpenAI checks (AZO-001..AZO-006)", () => {
     }
   });
 
+  it("gives every deployment row its own name", () => {
+    const west = { ...passingAccount, id: `${passingAccount.id}-west`, location: "westeurope" };
+    const rows = byId({ accounts: [passingAccount, west], collectedAt: "2026-12-21T00:00:00Z" }).get("AZO-006")?.table?.rows ?? [];
+    expect(rows.map((r) => r.name)).toEqual(["gpt-4o (2024-11-20) (DataZoneStandard, uksouth)", "gpt-4o (2024-11-20) (DataZoneStandard, westeurope)"]);
+  });
+
   it("reports unverifiable (not fail) when settings are null/unknown and discloses partial AZO-006 coverage", () => {
     const allUnread = byId({ collectedAt: "2026-12-21T00:00:00Z" });
     for (const id of ["AZO-001", "AZO-002", "AZO-003", "AZO-004", "AZO-005", "AZO-006"]) {

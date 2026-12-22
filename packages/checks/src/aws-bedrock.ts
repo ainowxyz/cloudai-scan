@@ -239,7 +239,8 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
           arns: [p.foundationModelArn ?? p.modelArn],
           detail: `${p.name ?? "unnamed"} (provisioned throughput, ${p.modelArn})`,
         })),
-        ...(f.inferenceProfiles ?? []).map((p) => ({
+        // Saved facts can also hold AWS's cross-region profiles (SYSTEM_DEFINED), which are not the account's own.
+        ...(f.inferenceProfiles ?? []).filter((p) => !p.type || p.type === "APPLICATION").map((p) => ({
           kind: "Application inference profile",
           arns: p.modelArns ?? [],
           detail: `${p.name ?? "unnamed"} (application inference profile, ${p.id})`,
