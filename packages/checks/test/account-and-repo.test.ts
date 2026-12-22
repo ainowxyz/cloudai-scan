@@ -168,6 +168,12 @@ describe("cloudflare account checks", () => {
       // Below the zone's own name it also serves names that merely end that way, such as myapi.example.com.
       ["*api.example.com", ["api.example.com", "*.api.example.com"], "needs_review"],
       ["*api.example.com", ["*api.example.com", "*.api.example.com"], "pass"],
+      ["*api.example.com", ["*.example.com", "*.api.example.com"], "pass"],
+      // A route's *-name serves no bare name and nothing under one, as no hostname label starts with a hyphen.
+      ["*-api.example.com", ["*-api.example.com"], "pass"],
+      ["*-api.example.com", ["*.example.com"], "pass"],
+      ["*-api.example.com", ["example.com"], "needs_review"],
+      ["*-api.example.com", ["x-api.example.com"], "needs_review"],
       ["*", ["example.com", "*.example.com"], "needs_review"],
     ])("route %s with applications %j: %s", (hostname, accessHostnames, status) => {
       expect(wrk004(hostname, accessHostnames).status).toBe(status);

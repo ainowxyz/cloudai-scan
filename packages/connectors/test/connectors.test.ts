@@ -451,7 +451,7 @@ describe("cloudflare account connector", () => {
 
     for (const action of ["block", "challenge", "js_challenge", "managed_challenge"]) {
       const enforcing = await collect(action, ["skip", action]);
-      expect(enforcing("ZONE-001").status, action).toBe("pass");
+      expect(enforcing("ZONE-001"), action).toMatchObject({ status: "pass", summary: "Every labelled LLM endpoint is matched by a rate limiting rule that blocks or challenges." });
       expect(enforcing("ZONE-002").status, action).toBe("pass");
     }
   });

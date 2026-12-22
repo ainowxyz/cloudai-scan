@@ -232,6 +232,13 @@ export async function getJson<T>(url: string, headers: Record<string, string>, i
   }
   const secret = (headers.authorization ?? headers["x-api-key"] ?? "").replace(/^Bearer\s+/i, "");
   const endpoint = redact(url.split("?")[0]!, secret);
+  // A credential that cannot go in a header is not a broken connection, so it fails here, once. The runtime's own
+  // message can repeat the whole value, so it is not passed on.
+  try {
+    new Headers(headers);
+  } catch {
+    throw new TypeError("The credential has a character that cannot be sent in a request header.");
+  }
   const send = async (): Promise<T> => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;

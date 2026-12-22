@@ -35,23 +35,25 @@ function rootPathAccess(domains: string[]): Set<string> {
   return new Set(domains.map((d) => d.toLowerCase()).filter((d) => d.endsWith("/") && !d.slice(0, -1).includes("/")).map((d) => d.slice(0, -1)));
 }
 
-/** Whether an Access hostname takes in this host. Its * stays within one level: *.example.com is neither example.com nor a.b.example.com. */
+/**
+ * Whether an Access hostname takes in this host. Its * stays within one level: *.example.com is neither example.com nor
+ * a.b.example.com. A * in the host (from a route) is only taken in by an Access *, which then takes in every name for it.
+ */
 function accessMatches(pattern: string, host: string): boolean {
   return new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^.]*")}$`).test(host);
 }
 
 /**
  * Whether Access applications cover what a Worker hostname serves. A route's *.name serves the names under it, not the
- * name itself, and takes an application for the same wildcard. *name serves both. Where name is not the zone's own, it
- * also serves others that end that way (myapi.example.com for *api.example.com), which takes an application for *name.
+ * name itself, and *-name those ending that way: no hostname label is empty or starts with a hyphen. Any other *name
+ * serves name and the names under it. Where name is not the zone's own, it also serves others that end that way
+ * (myapi.example.com for *api.example.com).
  */
 function covers(access: Set<string>, host: string, zones: Set<string>): boolean {
-  if (host.startsWith("*.")) return access.has(host);
-  if (host.startsWith("*")) {
-    const name = host.slice(1);
-    return access.has(`*.${name}`) && (zones.has(name) ? covers(access, name, zones) : access.has(host));
-  }
-  return [...access].some((pattern) => accessMatches(pattern, host));
+  const matched = (h: string) => [...access].some((pattern) => accessMatches(pattern, h));
+  if (!/^\*(?![.-])/.test(host)) return matched(host);
+  const name = host.slice(1);
+  return matched(`*.${name}`) && matched(zones.has(name) ? name : host);
 }
 
 type Operation = { method: string; host: string; endpoint: string };
@@ -295,7 +297,7 @@ export const cloudflareAccountChecks: CheckDefinition<CloudflareAccountFacts>[] 
     severity: "high",
     source: "GET /accounts/{account_id}/access/apps: result[].domain, self_hosted_domains; Workers routes, custom domains and workers.dev setting",
     docsUrl: "https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/",
-    limits: "When no Access application is found, this result says exactly that. It does not mean the server is unauthenticated: a server that implements its own OAuth flow is protected without Access. Add a note to the result describing the control in use. An Access application limited to a path does not count as covering the hostname; that includes one for the root path alone (host/). A route on *.example.com counts as covered by an application for *.example.com, although an Access wildcard reaches one level of subdomain and a route reaches any depth.",
+    limits: "When no Access application is found, this result says exactly that. It does not mean the server is unauthenticated: a server that implements its own OAuth flow is protected without Access. Add a note to the result describing the control in use. An Access application limited to a path does not count as covering the hostname; that includes one for the root path alone (host/). A wildcard route such as *.example.com counts as covered by a wildcard application at the same level, although an Access wildcard reaches one level of subdomain and a route reaches any depth.",
     remediation: "Create a Cloudflare Access application for the MCP hostname, or require OAuth inside the server and record that in a note on this result.",
     answers: [],
     evaluate: (f) => {
@@ -393,7 +395,7 @@ export const cloudflareAccountChecks: CheckDefinition<CloudflareAccountFacts>[] 
           evidence: unsettled.slice(0, 15),
           observed,
         };
-      return { status: "pass", summary: "Every labelled LLM endpoint is matched by a rate limiting rule.", evidence: [], observed };
+      return { status: "pass", summary: "Every labelled LLM endpoint is matched by a rate limiting rule that blocks or challenges.", evidence: [], observed };
     },
   },
   {

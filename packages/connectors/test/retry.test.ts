@@ -89,6 +89,20 @@ describe("a request that fails for a passing reason", () => {
     expect(sent).toEqual([0]);
   });
 
+  // Such a value fails the same way every time, and the runtime's own message can repeat the whole of it.
+  it.each(["sk-admin-\u20ac-test", "sk-admin-line\nbreak"])("is not sent at all when the key cannot go in a header (%j)", async (key) => {
+    let sent = 0;
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      sent++;
+      new Headers(init.headers);
+      return ok();
+    });
+    const err = await settle(getJson(URL_USERS, { authorization: `Bearer ${key}` }));
+    expect(err).toBeInstanceOf(TypeError);
+    expect((err as Error).message).not.toContain("sk-admin");
+    expect(sent).toBe(0);
+  });
+
   it("stops waiting when the caller cancels", async () => {
     const sent = answerInTurn(failed(429, { "retry-after": "20" }));
     const controller = new AbortController();
