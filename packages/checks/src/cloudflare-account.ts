@@ -9,9 +9,13 @@ function isAiWorker(w: WorkerFact): boolean {
   return w.bindings.some((b) => AI_BINDING_TYPES.has(b.type)) || w.secretNames.some((n) => PROVIDER_KEY_NAME.test(n));
 }
 
+/** A route's hostname with its wildcard, lower case: app.example.com, *.example.com or *example.com. */
 function hostOf(route: string): string {
-  return route.replace(/^https?:\/\//, "").split("/")[0]!.replace(/^\*\./, "");
+  return route.replace(/^https?:\/\//, "").split("/")[0]!.toLowerCase();
 }
+
+/** The hostnames a Worker is served on through routes and custom domains. */
+const hostsOf = (w: WorkerFact) => [...w.routes.map(hostOf), ...w.customDomains.map((d) => d.toLowerCase())];
 
 /** Workers whose settings could not be read: whether they are AI or MCP Workers is unknown. */
 const unclassified = (workers: WorkerFact[]) => workers.filter((w) => w.settingsReadable === false).length;
@@ -29,6 +33,27 @@ function wholeHostAccess(domains: string[]): Set<string> {
 /** Hosts that have an Access application for the root path alone (`host/`). */
 function rootPathAccess(domains: string[]): Set<string> {
   return new Set(domains.map((d) => d.toLowerCase()).filter((d) => d.endsWith("/") && !d.slice(0, -1).includes("/")).map((d) => d.slice(0, -1)));
+}
+
+/**
+ * Whether an Access hostname takes in this host. Its * stays within one level: *.example.com is neither example.com nor
+ * a.b.example.com. A * in the host (from a route) is only taken in by an Access *, which then takes in every name for it.
+ */
+function accessMatches(pattern: string, host: string): boolean {
+  return new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^.]*")}$`).test(host);
+}
+
+/**
+ * Whether Access applications cover what a Worker hostname serves. A route's *.name serves the names under it, not the
+ * name itself, and *-name those ending that way: no hostname label is empty or starts with a hyphen. Any other *name
+ * serves name and the names under it. Where name is not the zone's own, it also serves others that end that way
+ * (myapi.example.com for *api.example.com).
+ */
+function covers(access: Set<string>, host: string, zones: Set<string>): boolean {
+  const matched = (h: string) => [...access].some((pattern) => accessMatches(pattern, h));
+  if (!/^\*(?![.-])/.test(host)) return matched(host);
+  const name = host.slice(1);
+  return matched(`*.${name}`) && matched(zones.has(name) ? name : host);
 }
 
 type Operation = { method: string; host: string; endpoint: string };
@@ -272,7 +297,7 @@ export const cloudflareAccountChecks: CheckDefinition<CloudflareAccountFacts>[] 
     severity: "high",
     source: "GET /accounts/{account_id}/access/apps: result[].domain, self_hosted_domains; Workers routes, custom domains and workers.dev setting",
     docsUrl: "https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/",
-    limits: "When no Access application is found, this result says exactly that. It does not mean the server is unauthenticated: a server that implements its own OAuth flow is protected without Access. Add a note to the result describing the control in use. An Access application limited to a path does not count as covering the hostname; that includes one for the root path alone (host/).",
+    limits: "When no Access application is found, this result says exactly that. It does not mean the server is unauthenticated: a server that implements its own OAuth flow is protected without Access. Add a note to the result describing the control in use. An Access application limited to a path does not count as covering the hostname; that includes one for the root path alone (host/). A wildcard route such as *.example.com counts as covered by a wildcard application at the same level, although an Access wildcard reaches one level of subdomain and a route reaches any depth.",
     remediation: "Create a Cloudflare Access application for the MCP hostname, or require OAuth inside the server and record that in a note on this result.",
     answers: [],
     evaluate: (f) => {
@@ -284,12 +309,13 @@ export const cloudflareAccountChecks: CheckDefinition<CloudflareAccountFacts>[] 
       if (f.accessHostnames === undefined) return notReadable(`${pluralise(mcp.length, "MCP-like Worker")} found; Access applications could not be read with this API token.`, mcp.map((w) => w.name));
       const access = wholeHostAccess(f.accessHostnames);
       const rootOnly = rootPathAccess(f.accessHostnames);
+      const zones = new Set((f.zones ?? []).map((z) => z.name.toLowerCase()));
       // Hostnames that could not be read may be uncovered, so without them a Worker is neither covered nor known to be open.
       const partly = (w: WorkerFact) => w.hostnamesReadable === false || w.workersDevEnabled === undefined;
       const open = mcp.filter((w) => {
-        const hosts = [...w.routes.map(hostOf), ...w.customDomains];
+        const hosts = hostsOf(w);
         if (w.workersDevEnabled) return true;
-        return hosts.length === 0 ? !partly(w) : hosts.some((h) => !access.has(h.toLowerCase()));
+        return hosts.length === 0 ? !partly(w) : hosts.some((h) => !covers(access, h, zones));
       });
       const unsettled = mcp.filter((w) => partly(w) && !open.includes(w));
       const observed = [
@@ -305,7 +331,7 @@ export const cloudflareAccountChecks: CheckDefinition<CloudflareAccountFacts>[] 
             summary: `No Cloudflare Access application covers every hostname of ${pluralise(open.length, "MCP-like Worker")} in full. Authentication inside the Worker, such as OAuth, cannot be read from the account.`,
             evidence: open.map((w) => {
               // Said, so the reader knows an application exists and why it was not counted.
-              const root = [...new Set([...w.routes.map(hostOf), ...w.customDomains].map((h) => h.toLowerCase()).filter((h) => rootOnly.has(h)))];
+              const root = [...new Set(hostsOf(w).filter((h) => !covers(access, h, zones) && covers(rootOnly, h, zones)))];
               const note = root.length > 0 ? ` (an Access application covers only the root path of ${root.join(", ")})` : "";
               return `${w.name}: ${[...w.routes, ...w.customDomains, ...(w.workersDevEnabled ? ["workers.dev"] : [])].join(", ")}${note}`;
             }),
@@ -317,12 +343,12 @@ export const cloudflareAccountChecks: CheckDefinition<CloudflareAccountFacts>[] 
     id: "ZONE-001",
     provider: "cloudflare-account",
     title: "LLM endpoints have a rate limiting rule",
-    description: "Cloudflare labels endpoints that serve LLM traffic (the cf-llm label in API Shield). For each labelled endpoint this looks for an enabled rate limiting rule whose expression matches its path, host and method.",
+    description: "Cloudflare labels endpoints that serve LLM traffic (the cf-llm label in API Shield). For each labelled endpoint this looks for an enabled rate limiting rule that blocks or challenges and whose expression matches its path, host and method.",
     severity: "high",
-    source: `${LABEL_SOURCE}; GET /zones/{zone_id}/rulesets/phases/http_ratelimit/entrypoint: rules[].expression, enabled`,
+    source: `${LABEL_SOURCE}; GET /zones/{zone_id}/rulesets/phases/http_ratelimit/entrypoint: rules[].expression, enabled, action`,
     docsUrl: "https://developers.cloudflare.com/waf/rate-limiting-rules/",
-    limits: "Covers only endpoints Cloudflare has labelled cf-llm. Where Cloudflare reports a count but not the endpoints, the result is Needs review. Rule expressions are read for conditions on the endpoint's path, host and method; an expression this cannot settle, such as a regular expression or a list, is Needs review. Rate limits implemented in the application itself are not read.",
-    remediation: "Create a rate limiting rule matching the endpoint path (1 rule is included on Free, 2 on Pro, 5 on Business).",
+    limits: "Covers only endpoints Cloudflare has labelled cf-llm. A rule that only logs or skips is not counted. Where Cloudflare reports a count but not the endpoints, the result is Needs review. Rule expressions are read for conditions on the endpoint's path, host and method; an expression this cannot settle, such as a regular expression or a list, is Needs review. Rate limits implemented in the application itself are not read.",
+    remediation: "Create a rate limiting rule that blocks or challenges, matching the endpoint path (1 rule is included on Free, 2 on Pro, 5 on Business).",
     answers: [{ framework: "generic-ai", itemId: "GAI-23" }],
     evaluate: (f) => {
       if (!f.zones) return noZones();
@@ -334,7 +360,7 @@ export const cloudflareAccountChecks: CheckDefinition<CloudflareAccountFacts>[] 
         return {
           status: "needs_review",
           summary: `Cloudflare has labelled ${pluralise(n, "LLM endpoint")}, but the API did not say which, so they cannot be matched to rate limiting rules.`,
-          evidence: unlisted.map((z) => `${z.name}: ${pluralise(z.llmOperationCount ?? 0, "labelled endpoint")}, ${z.rateLimitExpressions === undefined ? "rate limiting rules not readable" : pluralise(z.rateLimitExpressions.length, "enabled rate limiting rule")}`),
+          evidence: unlisted.map((z) => `${z.name}: ${pluralise(z.llmOperationCount ?? 0, "labelled endpoint")}, ${z.rateLimitExpressions === undefined ? "rate limiting rules not readable" : pluralise(z.rateLimitExpressions.length, "blocking or challenging rate limiting rule")}`),
           observed: [`${pluralise(n, "labelled LLM endpoint")} on ${pluralise(unlisted.length, "zone")}; the endpoints themselves were not listed`],
         };
       }
@@ -357,8 +383,8 @@ export const cloudflareAccountChecks: CheckDefinition<CloudflareAccountFacts>[] 
         }
       }
       const matched = total - uncovered.length - unsettled.length;
-      const observed = total ? [`${matched} of ${pluralise(total, "labelled LLM endpoint")} matched by a rate limiting rule`] : [];
-      if (uncovered.length > 0) return { status: "fail", summary: `${pluralise(uncovered.length, "LLM endpoint")} ${agree(uncovered.length, "is", "are")} not matched by a rate limiting rule.`, evidence: uncovered.slice(0, 15), observed };
+      const observed = total ? [`${matched} of ${pluralise(total, "labelled LLM endpoint")} matched by a rate limiting rule that blocks or challenges`] : [];
+      if (uncovered.length > 0) return { status: "fail", summary: `${pluralise(uncovered.length, "LLM endpoint")} ${agree(uncovered.length, "is", "are")} not matched by a rate limiting rule that blocks or challenges.`, evidence: uncovered.slice(0, 15), observed };
       if (unread > 0) return notReadable(`Rate limiting rules could not be read for ${pluralise(unread, "zone")}.`);
       const labels = labelsUnreadOn(f.zones);
       if (labels) return labels;
@@ -369,18 +395,18 @@ export const cloudflareAccountChecks: CheckDefinition<CloudflareAccountFacts>[] 
           evidence: unsettled.slice(0, 15),
           observed,
         };
-      return { status: "pass", summary: "Every labelled LLM endpoint is matched by a rate limiting rule.", evidence: [], observed };
+      return { status: "pass", summary: "Every labelled LLM endpoint is matched by a rate limiting rule that blocks or challenges.", evidence: [], observed };
     },
   },
   {
     id: "ZONE-002",
     provider: "cloudflare-account",
     title: "Zones with LLM endpoints have bot protection or custom rules",
-    description: "For zones with labelled LLM endpoints, reads whether Bot Fight Mode is on or at least one enabled custom WAF rule exists.",
+    description: "For zones with labelled LLM endpoints, reads whether Bot Fight Mode is on or at least one enabled custom WAF rule blocks or challenges.",
     severity: "medium",
-    source: LABEL_SOURCE + "; GET /zones/{zone_id}/bot_management: result.fight_mode, sbfm_definitely_automated; GET /zones/{zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint: rules[].enabled",
+    source: LABEL_SOURCE + "; GET /zones/{zone_id}/bot_management: result.fight_mode, sbfm_definitely_automated; GET /zones/{zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint: rules[].enabled, action",
     docsUrl: "https://developers.cloudflare.com/bots/get-started/",
-    limits: "Shows that some bot protection or custom rule exists on the zone. It does not show that the rule applies to the LLM endpoint.",
+    limits: "Shows that some bot protection or a blocking or challenging custom rule exists on the zone; rules that only log or skip are not counted. It does not show that the rule applies to the LLM endpoint.",
     remediation: "Enable Bot Fight Mode (Free) or Super Bot Fight Mode, or add a custom rule challenging non-browser traffic to the endpoint.",
     answers: [{ framework: "generic-ai", itemId: "GAI-23" }],
     evaluate: (f) => {
@@ -389,12 +415,12 @@ export const cloudflareAccountChecks: CheckDefinition<CloudflareAccountFacts>[] 
       if (zones.length === 0) return noLabelled(f.zones);
       const known = zones.filter((z) => z.botFightMode !== undefined && z.customRuleExpressions !== undefined);
       const bare = known.filter((z) => !z.botFightMode && z.customRuleExpressions!.length === 0).map((z) => z.name);
-      const observed = [`${known.length - bare.length} of ${pluralise(zones.length, "zone")} with LLM endpoints ${agree(known.length - bare.length, "has", "have")} bot protection or a custom rule`];
-      if (bare.length > 0) return { status: "fail", summary: `${pluralise(bare.length, "zone")} with LLM endpoints ${agree(bare.length, "has", "have")} neither bot protection nor a custom rule.`, evidence: bare, observed };
+      const observed = [`${known.length - bare.length} of ${pluralise(zones.length, "zone")} with LLM endpoints ${agree(known.length - bare.length, "has", "have")} bot protection or a custom rule that blocks or challenges`];
+      if (bare.length > 0) return { status: "fail", summary: `${pluralise(bare.length, "zone")} with LLM endpoints ${agree(bare.length, "has", "have")} neither bot protection nor a custom rule that blocks or challenges.`, evidence: bare, observed };
       if (known.length < zones.length) return notReadable(`Bot and custom rule settings could not be read for ${pluralise(zones.length - known.length, "zone")}.`);
       const labels = labelsUnreadOn(f.zones);
       if (labels) return labels;
-      return { status: "pass", summary: "Every zone with LLM endpoints has bot protection or a custom rule.", evidence: [], observed };
+      return { status: "pass", summary: "Every zone with LLM endpoints has bot protection or a custom rule that blocks or challenges.", evidence: [], observed };
     },
   },
   {

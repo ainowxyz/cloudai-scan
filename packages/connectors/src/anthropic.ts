@@ -1,5 +1,5 @@
 import type { AnthropicFacts } from "@cloudaisecurity/checks";
-import { getJson, incompleteList, ProviderHttpError, type CollectResult, type Connector, type Credentials, type VerifyResult, verifyFailure } from "./types.js";
+import { getJson, incompleteList, ProviderHttpError, retryBudget, type CollectResult, type Connector, type Credentials, type RetryBudget, type VerifyResult, verifyFailure } from "./types.js";
 
 const BASE = "https://api.anthropic.com/v1/organizations";
 const VERSION = "2023-06-01";
@@ -13,12 +13,12 @@ function headersFor(secret: string, beta?: string): Record<string, string> {
 }
 
 /** Every page, up to `maxPages`. A list with more, or one that says it has more but gives no cursor, throws instead of returning part. */
-async function listAll<T>(path: string, headers: Record<string, string>, maxPages = 20): Promise<T[]> {
+async function listAll<T>(path: string, headers: Record<string, string>, budget: RetryBudget, maxPages = 20): Promise<T[]> {
   const out: T[] = [];
   let after: string | null | undefined;
   for (let i = 0; i < maxPages; i++) {
     const url = `${BASE}${path}${path.includes("?") ? "&" : "?"}limit=100${after ? `&after_id=${encodeURIComponent(after)}` : ""}`;
-    const page = await getJson<Page<T>>(url, headers);
+    const page = await getJson<Page<T>>(url, headers, { budget });
     out.push(...page.data);
     if (!page.has_more) return out;
     if (!page.last_id) break;
@@ -28,11 +28,11 @@ async function listAll<T>(path: string, headers: Record<string, string>, maxPage
 }
 
 /** Cursor pagination used by the analytics and spend-limit endpoints. Throws like listAll when it stops before the end. */
-async function pageAll<T>(path: string, headers: Record<string, string>, maxPages = 10): Promise<T[]> {
+async function pageAll<T>(path: string, headers: Record<string, string>, budget: RetryBudget, maxPages = 10): Promise<T[]> {
   const out: T[] = [];
   let page: string | null | undefined;
   for (let i = 0; i < maxPages; i++) {
-    const res = await getJson<{ data?: T[]; next_page?: string | null; has_more?: boolean }>(`${BASE}${path}${page ? `&page=${encodeURIComponent(page)}` : ""}`, headers);
+    const res = await getJson<{ data?: T[]; next_page?: string | null; has_more?: boolean }>(`${BASE}${path}${page ? `&page=${encodeURIComponent(page)}` : ""}`, headers, { budget });
     out.push(...(res.data ?? []));
     if (res.has_more === false || (!res.next_page && res.has_more !== true)) return out;
     if (!res.next_page) break;
@@ -70,6 +70,7 @@ export const anthropicConnector: Connector<"anthropic"> = {
     const headers = headersFor(creds.secret);
     const errors: CollectResult<"anthropic">["errors"] = [];
     const endpoints: string[] = [];
+    const budget = retryBudget();
     const attempt = async <T>(endpoint: string, fn: () => Promise<T>): Promise<T | undefined> => {
       endpoints.push(endpoint);
       try {
@@ -80,15 +81,15 @@ export const anthropicConnector: Connector<"anthropic"> = {
       }
     };
 
-    const users = (await attempt("GET /users", () => listAll<any>("/users", headers)))?.map((u: any) => ({ id: String(u.id), email: String(u.email), role: String(u.role), addedAt: u.added_at }));
-    const invites = (await attempt("GET /invites", () => listAll<any>("/invites", headers)))?.map((i: any) => ({ email: String(i.email), status: String(i.status), invitedAt: i.invited_at }));
-    const workspaces = (await attempt("GET /workspaces", () => listAll<any>("/workspaces?include_archived=true", headers)))?.map((w: any) => ({
+    const users = (await attempt("GET /users", () => listAll<any>("/users", headers, budget)))?.map((u: any) => ({ id: String(u.id), email: String(u.email), role: String(u.role), addedAt: u.added_at }));
+    const invites = (await attempt("GET /invites", () => listAll<any>("/invites", headers, budget)))?.map((i: any) => ({ email: String(i.email), status: String(i.status), invitedAt: i.invited_at }));
+    const workspaces = (await attempt("GET /workspaces", () => listAll<any>("/workspaces?include_archived=true", headers, budget)))?.map((w: any) => ({
       id: String(w.id),
       name: String(w.name),
       archivedAt: w.archived_at ?? null,
       isDefault: w.name === "Default" || w.is_default === true,
     }));
-    const apiKeys = (await attempt("GET /api_keys", () => listAll<any>("/api_keys", headers)))?.map((k: any) => ({
+    const apiKeys = (await attempt("GET /api_keys", () => listAll<any>("/api_keys", headers, budget)))?.map((k: any) => ({
       id: String(k.id),
       name: String(k.name),
       status: String(k.status),
@@ -97,11 +98,11 @@ export const anthropicConnector: Connector<"anthropic"> = {
       workspaceId: (k.scope?.workspace_id ?? k.workspace_id ?? null) as string | null,
     }));
 
-    const spend = await attempt("GET /spend_limits", () => pageAll<any>("/spend_limits?limit=1000", headersFor(creds.secret, BETA_SPEND)));
+    const spend = await attempt("GET /spend_limits", () => pageAll<any>("/spend_limits?limit=1000", headersFor(creds.secret, BETA_SPEND), budget));
     const spendLimits = spend?.map((l: any) => ({ scopeType: String(l.scope?.type ?? "unknown"), hasAmount: l.amount !== null && l.amount !== undefined, enabled: l.is_enabled !== false, period: String(l.period ?? "") }));
 
     const start = new Date(now.getTime() - 30 * 86_400_000).toISOString();
-    const usage = await attempt("GET /analytics/usage", () => pageAll<{ group?: { model?: string | null } }>(`/analytics/usage?starting_at=${encodeURIComponent(start)}&group_by[]=model&limit=1000`, headersFor(creds.secret, BETA_USAGE)));
+    const usage = await attempt("GET /analytics/usage", () => pageAll<{ group?: { model?: string | null } }>(`/analytics/usage?starting_at=${encodeURIComponent(start)}&group_by[]=model&limit=1000`, headersFor(creds.secret, BETA_USAGE), budget));
     const modelsUsed30d = usage ? [...new Set(usage.map((r) => r.group?.model).filter((m): m is string => !!m))] : undefined;
 
     return { facts: { users, invites, workspaces, apiKeys, spendLimits, modelsUsed30d, collectedAt: now.toISOString() }, errors, endpoints };
