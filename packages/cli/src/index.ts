@@ -53,6 +53,7 @@ export async function main(argv: string[]): Promise<number> {
   const json = argv.includes("--json");
   const failOn = (arg(argv, "--fail-on") ?? "high") as Severity | "none";
   const sections: Section[] = [];
+  const notScanned: string[] = [];
 
   if (cmd === "help" || argv.includes("--help") || argv.includes("-h")) {
     process.stdout.write(HELP);
@@ -90,7 +91,8 @@ export async function main(argv: string[]): Promise<number> {
       return 2;
     }
     if (skipGateway) {
-      // Said out loud: the report has no AI Gateway section, and a clean run must not read as covering it.
+      // Said in the log and in the report: with no AI Gateway section, a clean run must not read as covering it.
+      notScanned.push("AI Gateway (--skip-gateway)");
       process.stderr.write("AI Gateway was not scanned (--skip-gateway).\n");
     } else {
       const gw = await cloudflareAiGatewayConnector.verify(creds);
@@ -117,7 +119,7 @@ export async function main(argv: string[]): Promise<number> {
     return 2;
   }
 
-  process.stdout.write((json ? renderJson(sections, CHECKS_VERSION) : renderText(sections, CHECKS_VERSION)) + "\n");
+  process.stdout.write((json ? renderJson(sections, CHECKS_VERSION, notScanned) : renderText(sections, CHECKS_VERSION, notScanned)) + "\n");
   const worst = worstFailure(sections);
   if (failOn !== "none" && worst && SEVERITY_RANK[worst] <= SEVERITY_RANK[failOn]) return 1;
   // An expired or under-scoped token must not let a CI job pass, whatever --fail-on says.

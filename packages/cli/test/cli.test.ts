@@ -169,6 +169,10 @@ describe("account scan exit code", () => {
     expect(await account("--json")).toBe(2);
     const gateway = (JSON.parse(out).sections as { title: string; errors: { endpoint: string }[] }[]).find((s) => s.title === "AI Gateway")!;
     expect(gateway.errors.map((e) => e.endpoint)).toEqual(expect.arrayContaining(["verify", expect.stringContaining("/ai-gateway/gateways")]));
+    out = "";
+    expect(await account()).toBe(2);
+    // The token check is an answer we were given, not a failed connection.
+    expect(out).not.toContain("verify: network");
   });
 
   it("scans the account without AI Gateway, and asks it nothing about AI Gateway", async () => {
@@ -182,11 +186,17 @@ describe("account scan exit code", () => {
     expect((JSON.parse(out).sections as { title: string }[]).map((s) => s.title)).toEqual([expect.stringMatching(/^Account inventory/)]);
     expect(asked.filter((url) => url.includes("/ai-gateway/"))).toEqual([]);
     expect(err).toBe("AI Gateway was not scanned (--skip-gateway).\n");
+    // A report kept without the log still says so.
+    expect(JSON.parse(out).notScanned).toEqual(["AI Gateway (--skip-gateway)"]);
+    out = "";
+    expect(await account("--skip-gateway")).toBe(0);
+    expect(out).toContain("Not scanned: AI Gateway (--skip-gateway)");
   });
 
   it("still exits 2 without AI Gateway when the account inventory could not be read", async () => {
     cloudflare((url) => (inventory(url) ? refused : undefined));
     expect(await account("--skip-gateway")).toBe(2);
+    expect(err).toContain("AI Gateway was not scanned");
     expect(err).toMatch(/No check could be settled for: Account inventory/);
   });
 

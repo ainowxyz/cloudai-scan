@@ -16,7 +16,7 @@ export interface Section {
   errors?: { endpoint: string; status: number; message: string }[];
 }
 
-export function renderText(sections: Section[], version: string): string {
+export function renderText(sections: Section[], version: string, notScanned: string[] = []): string {
   const lines: string[] = [];
   for (const s of sections) {
     const score = scoreResults(s.results);
@@ -42,15 +42,17 @@ export function renderText(sections: Section[], version: string): string {
     }
     if (s.errors?.length) {
       lines.push(color(90, `  ${s.errors.length} endpoint(s) not readable with this token (checks depending on them are reported as not readable):`));
-      for (const e of s.errors.slice(0, 6)) lines.push(color(90, `      ${e.endpoint}: ${e.status || "network"} ${e.message}`));
+      // A refused token check carries no status of its own; any other request without one never got an answer.
+      for (const e of s.errors.slice(0, 6)) lines.push(color(90, `      ${e.endpoint}: ${[e.status || (e.endpoint === "verify" ? "" : "network"), e.message].filter(Boolean).join(" ")}`));
     }
   }
+  if (notScanned.length) lines.push("", `Not scanned: ${notScanned.join(", ")}`);
   lines.push("", color(90, `cloudai-scan · rules ${version} · https://cloudaisecurity.com/checks`), "");
   return lines.join("\n");
 }
 
-export function renderJson(sections: Section[], version: string): string {
-  return JSON.stringify({ version, generatedAt: new Date().toISOString(), sections: sections.map((s) => ({ title: s.title, score: scoreResults(s.results), results: s.results, errors: s.errors ?? [] })) }, null, 2);
+export function renderJson(sections: Section[], version: string, notScanned: string[] = []): string {
+  return JSON.stringify({ version, generatedAt: new Date().toISOString(), ...(notScanned.length ? { notScanned } : {}), sections: sections.map((s) => ({ title: s.title, score: scoreResults(s.results), results: s.results, errors: s.errors ?? [] })) }, null, 2);
 }
 
 /** Highest failing severity across sections, or null when nothing fails. */
