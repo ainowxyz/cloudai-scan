@@ -206,4 +206,32 @@ describe("AWS Bedrock checks (BDK-001..BDK-007)", () => {
     const built = buildAnswers({ providers: ["aws-bedrock"], results: results.map((r) => ({ checkId: r.id, ...r })), statements: [] });
     expect(built.answers.find((a) => a.id === "GAI-09")!.observed).toEqual([]);
   });
+
+  it("names the region in every result about what it read there", () => {
+    const region = "eu-central-1";
+    const none = { guardrails: [], customModels: [], customizationJobs: [], inferenceProfiles: [], provisionedThroughputs: [] };
+    const bare = { ...passingFacts.guardrails![0]!, hasContentFilter: false, hasPromptAttackFilter: false, hasTopicPolicy: false, hasSensitiveInfoFilter: false, hasKmsKey: false };
+    const sets: Partial<AwsBedrockFacts>[] = [
+      passingFacts,
+      { ...none, invocationLogging: { s3Enabled: false, cloudWatchEnabled: false, textDataDeliveryEnabled: null } },
+      { guardrails: [bare], customModels: [{ name: "m", baseModelArn: null, hasKmsKey: false }], customizationJobs: [] },
+      { guardrails: [], guardrailsUnreadableCount: 1, customModels: [{ name: "m", baseModelArn: null, hasKmsKey: null }], customizationJobs: [] },
+      { customModels: [] },
+    ];
+    for (const facts of sets) {
+      for (const r of runChecks("aws-bedrock", { ...facts, region, collectedAt: "2026-12-21T00:00:00Z" })) {
+        // A list that could not be read at all says so, and claims nothing about the region.
+        if (r.summary.includes("could not be read with this IAM credential")) continue;
+        expect(r.summary, r.id).toContain(region);
+        expect(r.summary, r.id).not.toMatch(/this (AWS )?region/);
+        if (r.observed.length > 0) expect(r.observed.join("; "), r.id).toContain(region);
+      }
+    }
+  });
+
+  it("answers no question about gateways or retention with an encryption or network setting", () => {
+    const results = runChecks("aws-bedrock", passingFacts);
+    const built = buildAnswers({ providers: ["aws-bedrock"], results: results.map((r) => ({ checkId: r.id, ...r })), statements: [] });
+    for (const item of ["GAI-04", "GAI-08"]) expect(built.answers.find((a) => a.id === item)!.observed, item).toEqual([]);
+  });
 });

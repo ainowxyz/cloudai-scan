@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { runChecks } from "@cloudaisecurity/checks";
 import { assertReadOnly, azureOpenAIConnector, getJson, parseAzureCredentials, readNothing } from "../src/index.js";
 
 const TENANT = "11111111-1111-1111-1111-111111111111";
@@ -202,5 +203,53 @@ describe("azureOpenAIConnector verify and collect", () => {
 
     vi.stubGlobal("fetch", answers(new Response(JSON.stringify({ value: [] }), { status: 200 })));
     expect(readNothing(await azureOpenAIConnector.collect(CREDS))).toBe(false);
+  });
+
+  /** A token, then one OpenAI account per entry of `accounts`; every other request answers an empty list. */
+  const collectAccounts = (accounts: object[], creds = CREDS) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        if (url.includes("/oauth2/v2.0/token")) return new Response(JSON.stringify({ access_token: "arm-token-abc" }), { status: 200 });
+        const value = url.includes("/Microsoft.CognitiveServices/accounts?")
+          ? accounts.map((a, i) => ({ id: `/subscriptions/${SUB}/resourceGroups/rg-ai/providers/Microsoft.CognitiveServices/accounts/a${i}`, name: `a${i}`, kind: "OpenAI", location: "uksouth", ...a }))
+          : [];
+        return new Response(JSON.stringify({ value }), { status: 200 });
+      }),
+    );
+    return azureOpenAIConnector.collect(creds, new Date("2026-12-21T00:00:00Z"));
+  };
+
+  it("reads disableLocalAuth and encryption left out of returned properties as Azure's defaults", async () => {
+    const properties = { endpoint: "https://a0.openai.azure.com/", provisioningState: "Succeeded" };
+    const { facts } = await collectAccounts([{ properties }, { properties: { ...properties, disableLocalAuth: null, encryption: null } }]);
+    for (const account of facts.accounts!) {
+      expect(account.disableLocalAuth).toBe(false);
+      expect(account.encryptionKeySource).toBe("Microsoft.CognitiveServices");
+    }
+    const status = new Map(runChecks("azure-openai", facts).map((r) => [r.id, r.status]));
+    expect([status.get("AZO-001"), status.get("AZO-003")]).toEqual(["fail", "fail"]);
+  });
+
+  it("assumes no default for an account that came back without properties", async () => {
+    const { facts } = await collectAccounts([{}, { properties: null }]);
+    for (const account of facts.accounts!) {
+      expect(account.disableLocalAuth).toBeNull();
+      expect(account.encryptionKeySource).toBeNull();
+    }
+    const status = new Map(runChecks("azure-openai", facts).map((r) => [r.id, r.status]));
+    expect([status.get("AZO-001"), status.get("AZO-003")]).toEqual(["unverifiable", "unverifiable"]);
+  });
+
+  it("assumes no default for a value it cannot read", async () => {
+    // The API specification gives an encryption object with no keySource the Key Vault default, not Microsoft's.
+    const { facts } = await collectAccounts([{ properties: { disableLocalAuth: "true", encryption: {} } }]);
+    expect(facts.accounts![0]).toMatchObject({ disableLocalAuth: null, encryptionKeySource: null });
+  });
+
+  it("records whether one resource group or the whole subscription was listed", async () => {
+    expect((await collectAccounts([])).facts.scope).toBe("resource group");
+    expect((await collectAccounts([], { ...CREDS, accountId: `${TENANT}/${SUB}` })).facts.scope).toBe("subscription");
   });
 });

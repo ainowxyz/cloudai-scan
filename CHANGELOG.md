@@ -2,13 +2,17 @@
 
 ## Unreleased
 
-Rules version 2026.12.4. (2026.12.2 added Azure OpenAI, AZO-001 to AZO-006, and AWS Bedrock, BDK-001 to BDK-006.) Results can change for BDK-002, BDK-003, BDK-004 and BDK-006, and BDK-007 is new.
+Rules version 2026.12.7. (2026.12.2 added Azure OpenAI, AZO-001 to AZO-006, and AWS Bedrock, BDK-001 to BDK-006.) Results can change for AZO-001, AZO-003, BDK-002, BDK-003, BDK-004 and BDK-006, and BDK-007 is new.
 
 - **BDK-002 is narrower.** It passes on content filters or denied topics. A guardrail with only a sensitive-information filter passed it before and now does not. BDK-002 no longer answers the data loss question (GAI-09).
 - New BDK-007 passes when a guardrail blocks or masks a PII type or a regex pattern, and answers GAI-09. It fails when there are guardrails and none does, so an AWS Bedrock result can change from Pass to Fail.
 - In a region with no guardrail, BDK-007 is Not applicable, as BDK-003 and BDK-004 are: there is no filter to read, and BDK-002 fails for the missing guardrail. The data loss question (GAI-09) then has no AWS Bedrock line. Before, it showed BDK-002's fail.
 - BDK-002, BDK-003, BDK-004 and BDK-007 read the latest published version of each guardrail, not its working draft. A change saved and never published no longer counts. A guardrail never published is still read as its draft, and the result says so. One more request is sent per guardrail.
 - BDK-003 says that with InvokeModel the prompt-attack filter applies only to input marked with guardrail input tags.
+- AZO-001 and AZO-003 fail, instead of Not readable, on an account returned without `disableLocalAuth` or `encryption`: it is read as Azure's default, keys accepted and Microsoft-managed encryption keys. An account returned without `properties`, or an encryption object without `keySource`, is still Not readable. This follows Microsoft's API examples and built-in Azure Policy definitions; it has not been checked against a live account.
+- BDK-004, BDK-005, AZO-002 and AZO-003 no longer answer a questionnaire question. They answered the ones about a gateway (GAI-04) and the retention period (GAI-08), which an encryption key or a network setting does not.
+- Bedrock results name the region that was read. Azure results say whether one resource group or the whole subscription was listed, without the resource group's name. `AzureOpenAIFacts` has a new `scope` field.
+- AZO-006 marks Global and Developer deployments as possibly processed in any region, and its limits say the same of Data Zone types within their zone. BDK-006 says that an application inference profile copied from a cross-region profile can send requests to other regions.
 - Connectors: a successful Azure sign-in is no longer listed among the requests of a run, so a run that got a token and could read no account reads nothing (`readNothing`) and is not a successful check.
 - BDK-006 lists the account's own application inference profiles (`type=APPLICATION`). It listed AWS's cross-region profiles, which every account has, as the company's model resources. A region with nothing of the account's own is now Not applicable, not Pass.
 - BDK-006 publishes counts and foundation model names only. The names of custom models, profiles and provisioned throughput, and ARNs (which can carry the AWS account ID), are in evidence only. Its table has one row per kind and foundation model, each with its own row name, and custom models come first.

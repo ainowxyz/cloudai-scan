@@ -40,12 +40,12 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
       const { s3Enabled, cloudWatchEnabled, textDataDeliveryEnabled } = f.invocationLogging;
       const destinations = [...(s3Enabled ? ["S3"] : []), ...(cloudWatchEnabled ? ["CloudWatch Logs"] : [])];
       const observed = [
-        destinations.length > 0 ? `Destinations: ${destinations.join(", ")}` : "No logging destination configured",
+        destinations.length > 0 ? `Destinations in ${f.region}: ${destinations.join(", ")}` : `No logging destination configured in ${f.region}`,
         ...(textDataDeliveryEnabled !== null ? [`Text data delivery: ${textDataDeliveryEnabled ? "enabled" : "disabled"}`] : []),
       ];
       return destinations.length > 0
-        ? { status: "pass", summary: `Model invocation logging is enabled (${destinations.join(" and ")}).`, evidence: [], observed }
-        : { status: "fail", summary: "Model invocation logging is not configured in this AWS region.", evidence: [], observed };
+        ? { status: "pass", summary: `Model invocation logging is enabled in ${f.region} (${destinations.join(" and ")}).`, evidence: [], observed }
+        : { status: "fail", summary: `Model invocation logging is not configured in ${f.region}.`, evidence: [], observed };
     },
   },
   {
@@ -70,12 +70,12 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
         ...(unread > 0 ? [`${pluralise(unread, "guardrail")} could not be read`] : []),
       ];
       if (active.length > 0) {
-        return { status: "pass", summary: `${pluralise(active.length, "Bedrock Guardrail")} configured with content or topic filters.`, evidence: [], observed };
+        return { status: "pass", summary: `${pluralise(active.length, "Bedrock Guardrail")} in ${f.region} configured with content or topic filters.`, evidence: [], observed };
       }
       if (unread > 0) {
         return notReadable(`${pluralise(unread, "Bedrock Guardrail")} could not be inspected in ${f.region}.`);
       }
-      return { status: "fail", summary: "No Bedrock Guardrail with content or topic filters was found in this region.", evidence: [], observed };
+      return { status: "fail", summary: `No Bedrock Guardrail with content or topic filters was found in ${f.region}.`, evidence: [], observed };
     },
   },
   {
@@ -92,22 +92,22 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
     evaluate: (f) => {
       if (f.guardrails === undefined) return notReadable("Bedrock Guardrails could not be read with this IAM credential.");
       const unread = f.guardrailsUnreadableCount ?? 0;
-      if (f.guardrails.length === 0 && unread === 0) return notApplicable("No Bedrock Guardrails found in this region.");
+      if (f.guardrails.length === 0 && unread === 0) return notApplicable(`No Bedrock Guardrails found in ${f.region}.`);
       const withPromptAttack = f.guardrails.filter((g) => g.hasPromptAttackFilter);
       const observed = [
-        `${withPromptAttack.length} of ${pluralise(f.guardrails.length, "readable guardrail")} with PROMPT_ATTACK filtering`,
+        `${withPromptAttack.length} of ${pluralise(f.guardrails.length, "readable guardrail")} in ${f.region} with PROMPT_ATTACK filtering`,
         ...draftNote(f.guardrails),
         ...(unread > 0 ? [`${pluralise(unread, "guardrail")} could not be read`] : []),
       ];
       if (withPromptAttack.length > 0) {
-        return { status: "pass", summary: `${pluralise(withPromptAttack.length, "Bedrock Guardrail")} ${agree(withPromptAttack.length, "enables", "enable")} prompt-attack filtering.`, evidence: [], observed };
+        return { status: "pass", summary: `${pluralise(withPromptAttack.length, "Bedrock Guardrail")} in ${f.region} ${agree(withPromptAttack.length, "enables", "enable")} prompt-attack filtering.`, evidence: [], observed };
       }
       if (unread > 0) {
         return notReadable(`${pluralise(unread, "Bedrock Guardrail")} could not be inspected in ${f.region}.`);
       }
       return {
         status: "fail",
-        summary: "None of the Bedrock Guardrails in this region enable prompt-attack filtering.",
+        summary: `None of the Bedrock Guardrails in ${f.region} enable prompt-attack filtering.`,
         evidence: f.guardrails.slice(0, 10).map((g) => g.name),
         observed,
       };
@@ -123,22 +123,22 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
     docsUrl: DOCS_GUARDRAILS,
     limits: `Shows whether a KMS key ARN is configured on each guardrail. It does not inspect KMS key policies or rotation settings. ${VERSION_LIMIT}`,
     remediation: "Configure a customer-managed AWS KMS key on each Amazon Bedrock Guardrail and publish a new version.",
-    answers: [{ framework: "generic-ai", itemId: "GAI-08" }],
+    answers: [],
     evaluate: (f) => {
       if (f.guardrails === undefined) return notReadable("Bedrock Guardrails could not be read with this IAM credential.");
       const unread = f.guardrailsUnreadableCount ?? 0;
-      if (f.guardrails.length === 0 && unread === 0) return notApplicable("No Bedrock Guardrails found in this region.");
+      if (f.guardrails.length === 0 && unread === 0) return notApplicable(`No Bedrock Guardrails found in ${f.region}.`);
       const missing = f.guardrails.filter((g) => !g.hasKmsKey);
       const encrypted = f.guardrails.length - missing.length;
       const observed = [
-        `${encrypted} of ${pluralise(f.guardrails.length, "readable guardrail")} encrypted with a customer-managed KMS key`,
+        `${encrypted} of ${pluralise(f.guardrails.length, "readable guardrail")} in ${f.region} encrypted with a customer-managed KMS key`,
         ...draftNote(f.guardrails),
         ...(unread > 0 ? [`${pluralise(unread, "guardrail")} could not be read`] : []),
       ];
       if (missing.length > 0) {
         return {
           status: "fail",
-          summary: `${pluralise(missing.length, "Bedrock Guardrail")} ${agree(missing.length, "does", "do")} not use a customer-managed KMS key.`,
+          summary: `${pluralise(missing.length, "Bedrock Guardrail")} in ${f.region} ${agree(missing.length, "does", "do")} not use a customer-managed KMS key.`,
           evidence: missing.slice(0, 10).map((g) => g.name),
           observed,
         };
@@ -146,7 +146,7 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
       if (unread > 0) {
         return notReadable(`${pluralise(unread, "Bedrock Guardrail")} could not be inspected in ${f.region}.`);
       }
-      return { status: "pass", summary: "Every Bedrock Guardrail uses a customer-managed KMS key.", evidence: [], observed };
+      return { status: "pass", summary: `Every Bedrock Guardrail in ${f.region} uses a customer-managed KMS key.`, evidence: [], observed };
     },
   },
   {
@@ -159,10 +159,7 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
     docsUrl: DOCS_CUSTOM,
     limits: "Applies only to custom models and customization jobs in the connected region. Does not inspect VPC security groups or S3 training bucket policies.",
     remediation: "Encrypt custom models with a customer-managed KMS key and run model customization jobs inside a VPC.",
-    answers: [
-      { framework: "generic-ai", itemId: "GAI-04" },
-      { framework: "generic-ai", itemId: "GAI-08" },
-    ],
+    answers: [],
     evaluate: (f) => {
       if (f.customModels === undefined && f.customizationJobs === undefined) {
         return notReadable("Custom models and customization jobs could not be read with this IAM credential.");
@@ -171,9 +168,9 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
       const jobs = f.customizationJobs ?? [];
       if (models.length === 0 && jobs.length === 0) {
         if (f.customModels === undefined || f.customizationJobs === undefined) {
-          return notReadable("Only one of custom models or customization jobs could be read.");
+          return notReadable(`Only one of custom models or customization jobs could be read in ${f.region}.`);
         }
-        return notApplicable("No custom models or model customization jobs found in this region.");
+        return notApplicable(`No custom models or model customization jobs found in ${f.region}.`);
       }
       const weakModels = models.filter((m) => m.hasKmsKey === false);
       const unknownModels = models.filter((m) => m.hasKmsKey === null);
@@ -182,7 +179,7 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
       const readableModels = models.length - unknownModels.length;
       const readableJobs = jobs.length - unknownJobs.length;
       const observed = [
-        `${readableModels - weakModels.length} of ${pluralise(readableModels, "readable custom model")} with KMS encryption`,
+        `${readableModels - weakModels.length} of ${pluralise(readableModels, "readable custom model")} in ${f.region} with KMS encryption`,
         `${readableJobs - weakJobs.length} of ${pluralise(readableJobs, "readable customization job")} with KMS encryption and VPC isolation`,
         ...(unknownModels.length + unknownJobs.length > 0
           ? [`${pluralise(unknownModels.length + unknownJobs.length, "custom resource")} could not be inspected`]
@@ -191,17 +188,17 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
       if (weakModels.length > 0 || weakJobs.length > 0) {
         return {
           status: "fail",
-          summary: `${pluralise(weakModels.length, "custom model")} and ${pluralise(weakJobs.length, "customization job")} lack KMS encryption or VPC isolation.`,
+          summary: `${pluralise(weakModels.length, "custom model")} and ${pluralise(weakJobs.length, "customization job")} in ${f.region} lack KMS encryption or VPC isolation.`,
           evidence: [...weakModels.map((m) => m.name), ...weakJobs.map((j) => j.name)].slice(0, 10),
           observed,
         };
       }
       if (f.customModels === undefined || f.customizationJobs === undefined || unknownModels.length > 0 || unknownJobs.length > 0) {
-        return notReadable("Some custom models or customization jobs could not be inspected.");
+        return notReadable(`Some custom models or customization jobs in ${f.region} could not be inspected.`);
       }
       return {
         status: "pass",
-        summary: "All custom models and customization jobs use KMS encryption and VPC isolation.",
+        summary: `All custom models and customization jobs in ${f.region} use KMS encryption and VPC isolation.`,
         evidence: [],
         observed,
       };
@@ -215,7 +212,7 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
     severity: "info",
     source: "GET /inference-profiles?type=APPLICATION; GET /provisioned-model-throughputs; GET /custom-models",
     docsUrl: DOCS_PROFILES,
-    limits: "Inventory only for the connected region. Does not list calls made to a foundation model on demand or through an AWS cross-region inference profile. Names chosen in the AWS account are not shown.",
+    limits: "Inventory only for the connected region. Does not list calls made to a foundation model on demand or through an AWS cross-region inference profile. An application inference profile copied from a cross-region profile can send requests to other regions. Names chosen in the AWS account are not shown.",
     remediation: "Review application inference profiles, provisioned models and custom models in Amazon Bedrock.",
     answers: [
       { framework: "generic-ai", itemId: "GAI-03" },
@@ -295,22 +292,22 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
     evaluate: (f) => {
       if (f.guardrails === undefined) return notReadable("Bedrock Guardrails could not be read with this IAM credential.");
       const unread = f.guardrailsUnreadableCount ?? 0;
-      if (f.guardrails.length === 0 && unread === 0) return notApplicable("No Bedrock Guardrails found in this region.");
+      if (f.guardrails.length === 0 && unread === 0) return notApplicable(`No Bedrock Guardrails found in ${f.region}.`);
       const filtering = f.guardrails.filter((g) => g.hasSensitiveInfoFilter);
       const observed = [
-        `${filtering.length} of ${pluralise(f.guardrails.length, "readable guardrail")} with a sensitive-information filter`,
+        `${filtering.length} of ${pluralise(f.guardrails.length, "readable guardrail")} in ${f.region} with a sensitive-information filter`,
         ...draftNote(f.guardrails),
         ...(unread > 0 ? [`${pluralise(unread, "guardrail")} could not be read`] : []),
       ];
       if (filtering.length > 0) {
-        return { status: "pass", summary: `${pluralise(filtering.length, "Bedrock Guardrail")} ${agree(filtering.length, "enables", "enable")} a sensitive-information filter.`, evidence: [], observed };
+        return { status: "pass", summary: `${pluralise(filtering.length, "Bedrock Guardrail")} in ${f.region} ${agree(filtering.length, "enables", "enable")} a sensitive-information filter.`, evidence: [], observed };
       }
       if (unread > 0) {
         return notReadable(`${pluralise(unread, "Bedrock Guardrail")} could not be inspected in ${f.region}.`);
       }
       return {
         status: "fail",
-        summary: "None of the Bedrock Guardrails in this region enable a sensitive-information filter.",
+        summary: `None of the Bedrock Guardrails in ${f.region} enable a sensitive-information filter.`,
         evidence: f.guardrails.slice(0, 10).map((g) => g.name),
         observed,
       };
