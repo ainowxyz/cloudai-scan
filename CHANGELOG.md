@@ -12,8 +12,8 @@ Rules version 2026.12.4. (2026.12.2 added Azure OpenAI, AZO-001 to AZO-006, and 
 - Connectors: a successful Azure sign-in is no longer listed among the requests of a run, so a run that got a token and could read no account reads nothing (`readNothing`) and is not a successful check.
 - BDK-006 lists the account's own application inference profiles (`type=APPLICATION`). It listed AWS's cross-region profiles, which every account has, as the company's model resources. A region with nothing of the account's own is now Not applicable, not Pass.
 - BDK-006 publishes counts and foundation model names only. The names of custom models, profiles and provisioned throughput, and ARNs (which can carry the AWS account ID), are in evidence only. Its table has one row per kind and foundation model, each with its own row name, and custom models come first.
-- AZO-006, OAI-009, OAI-010 and AIG-007 publish a fine-tuned model as its base model followed by "(fine-tuned)", not as an ID that carries a name the customer chose. The full ID is in evidence. Where several share a line it starts with their number ("2 × "), so the lines add up to the count.
-- AZO-006 also writes identical deployments as one line and one table row with their number.
+- AZO-006, OAI-009, OAI-010 and AIG-007 publish a fine-tuned model as its base model followed by "(fine-tuned)", not as an ID that carries a name the customer chose. The full ID is in evidence. Where several share a line it starts with their number ("2 × "). Long lists are still cut (after 25 names, or 49 for AZO-006), so the lines can add up to less than the count.
+- AZO-006 also writes identical deployments as one line and one table row with their number. A model on more than one row has its SKU and region in the row name.
 - A model reported with its provider in front, or as an AWS ARN, is masked like any other: no fine-tune owner, chosen name or account ID in a published result.
 
 ## 0.2.7 — 2026-12-12

@@ -70,6 +70,19 @@ describe("AWS Bedrock checks (BDK-001..BDK-007)", () => {
     expect(res.get("BDK-006")?.status).toBe("pass");
   });
 
+  // Facts saved before the list was narrowed to the account's own profiles also hold AWS's cross-region ones.
+  it("counts only application inference profiles, whatever the saved facts hold", () => {
+    const systemOnly = byId({ ...passingFacts, customModels: [], provisionedThroughputs: [], inferenceProfiles: [{ id: "us.anthropic.claude", type: "SYSTEM_DEFINED" }] });
+    expect(systemOnly.get("BDK-006")?.status).toBe("not_applicable");
+    const mixed = byId({
+      ...passingFacts,
+      customModels: [],
+      provisionedThroughputs: [],
+      inferenceProfiles: [{ id: "us.anthropic.claude", type: "SYSTEM_DEFINED" }, { id: "ab12cd34ef56", type: "APPLICATION" }],
+    });
+    expect(mixed.get("BDK-006")?.summary).toContain("1 Bedrock model resource");
+  });
+
   it("reports unverifiable when endpoints fail, guardrail details fail, or BDK-006 has partial empty reads", () => {
     const res = byId({ region: "us-east-1", collectedAt: "2026-12-21T00:00:00Z" });
     for (const id of ["BDK-001", "BDK-002", "BDK-003", "BDK-004", "BDK-005", "BDK-006", "BDK-007"]) {
