@@ -175,12 +175,16 @@ function assertAzureTokenOnly(body: unknown): void {
 
 const SECRET_SHAPES = /\b(sk-[A-Za-z0-9_*.-]{6,}|sk-ant-[A-Za-z0-9_*.-]{6,}|Bearer\s+[A-Za-z0-9._~+/-]{8,}=*|(?:AKIA|ASIA)[A-Z0-9]{16}|Signature=[a-f0-9]{32,})/g;
 
-/** Removes anything that looks like a credential from text that will be stored or shown. */
-export function redact(text: string, secret?: string): string {
+/** Removes the given secrets, and anything that looks like a credential, from text that will be stored or shown. */
+export function redact(text: string, ...secrets: (string | undefined)[]): string {
   let out = text;
-  if (secret && secret.length >= 6) out = out.split(secret).join("[redacted]");
+  // The given ones first: replacing by shape could cut into one of them, and the rest of it would then stay.
+  for (const secret of secrets) if (secret && secret.length >= 6) out = out.split(secret).join("[redacted]");
   return out.replace(SECRET_SHAPES, "[redacted]");
 }
+
+/** The request headers that carry a credential. */
+const CREDENTIAL_HEADERS = ["authorization", "x-api-key", "x-amz-security-token"];
 
 /** How long one try of a request may take, from sending it to the end of its body. */
 export const REQUEST_TIMEOUT_MS = 30_000;
@@ -256,18 +260,19 @@ export async function getJson<T>(url: string, headers: Record<string, string>, i
     if (host === "login.microsoftonline.com") assertAzureTokenOnly(init?.body);
     else assertQueryOnly(init?.body);
   }
-  // Exactly what is sent: `init.headers` go over `headers`. The check below and the redaction both read this.
-  const sent: Record<string, string> = { accept: "application/json", ...headers, ...(init?.headers as Record<string, string> | undefined) };
-  // A credential that cannot go in a header is not a broken connection, so it fails here, once. The runtime's own
-  // message can repeat the whole value, so it is not passed on.
-  let checked: Headers;
+  // Exactly what is sent: `init.headers` go over `headers`, whatever the case of a name. A credential that cannot go in
+  // a header is not a broken connection, so it fails here, once. The runtime's own message can repeat the whole value,
+  // so it is not passed on.
+  const sent: Record<string, string> = {};
   try {
-    checked = new Headers(sent);
+    const merged = new Headers({ accept: "application/json", ...headers });
+    new Headers(init?.headers).forEach((value, name) => merged.set(name, value));
+    merged.forEach((value, name) => (sent[name] = value));
   } catch {
     throw new UnsendableCredentialError();
   }
-  const secret = (checked.get("authorization") ?? checked.get("x-api-key") ?? "").replace(/^Bearer\s+/i, "");
-  const endpoint = redact(url.split("?")[0]!, secret);
+  const secrets = CREDENTIAL_HEADERS.map((name) => sent[name]?.replace(/^Bearer\s+/i, ""));
+  const endpoint = redact(url.split("?")[0]!, ...secrets);
   const send = async (limitMs: number): Promise<T> => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -291,7 +296,7 @@ export async function getJson<T>(url: string, headers: Record<string, string>, i
         } catch {
           /* ignore */
         }
-        throw new ProviderHttpError(endpoint, res.status, redact(String(msg), secret).slice(0, 300), retryAfterMs(res.headers.get("retry-after")));
+        throw new ProviderHttpError(endpoint, res.status, redact(String(msg), ...secrets).slice(0, 300), retryAfterMs(res.headers.get("retry-after")));
       }
       return (await res.json()) as T;
     };

@@ -130,14 +130,27 @@ describe("a request that fails for a passing reason", () => {
     expect(sent).toBe(0);
   });
 
-  it.each([
-    ["authorization", "Bearer plain-token-value"],
-    ["Authorization", "Bearer plain-token-value"],
-    ["x-api-key", "plain-token-value"],
-  ])("takes a key given in init.headers as %s out of the provider's message", async (name, value) => {
-    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: { message: "unknown key plain-token-value" } }), { status: 401 }));
-    const err = await settle(getJson(URL_USERS, {}, { headers: { [name]: value } }));
-    expect(err).toMatchObject({ status: 401, message: "unknown key [redacted]" });
+  // A provider's message can repeat what it was sent. The stand-in here repeats every header but `accept`, without the
+  // word "Bearer", so that only the key itself can give it away.
+  it.each<[string, Record<string, string>, HeadersInit, string]>([
+    ["in init.headers", {}, { authorization: "Bearer plain-token-one" }, "got [redacted]"],
+    ["in init.headers, capitalised", {}, { Authorization: "Bearer plain-token-one" }, "got [redacted]"],
+    ["in init.headers as x-api-key", {}, { "x-api-key": "plain-token-one" }, "got [redacted]"],
+    ["in init.headers, a Headers", {}, new Headers({ authorization: "Bearer plain-token-one" }), "got [redacted]"],
+    ["in init.headers, a list of pairs", {}, [["authorization", "Bearer plain-token-one"]], "got [redacted]"],
+    ["as x-api-key, with authorization in init.headers", { "x-api-key": "plain-token-one" }, { authorization: "Bearer plain-token-two" }, "got [redacted] and [redacted]"],
+    ["as authorization, with x-api-key in init.headers", { authorization: "Bearer plain-token-one" }, { "x-api-key": "plain-token-two" }, "got [redacted] and [redacted]"],
+    // One header, so the one in init.headers replaces the other instead of being added to it.
+    ["twice, in names that differ in case", { authorization: "Bearer plain-token-one" }, { Authorization: "Bearer plain-token-two" }, "got [redacted]"],
+    ["as an AWS session token", { authorization: "AWS4-HMAC-SHA256 plain-signature", "x-amz-security-token": "plain-token-one" }, {}, "got [redacted] and [redacted]"],
+  ])("takes every key that was sent out of the provider's message: one given %s", async (_how, headers, initHeaders, message) => {
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      const got: string[] = [];
+      new Headers(init.headers).forEach((value, name) => name === "accept" || got.push(value.replaceAll("Bearer ", "")));
+      return new Response(JSON.stringify({ error: { message: `got ${got.join(" and ")}` } }), { status: 401 });
+    });
+    const err = await settle(getJson(URL_USERS, headers, { headers: initHeaders }));
+    expect(err).toMatchObject({ status: 401, message });
   });
 
   it("is refused, not called unavailable, when a credential check cannot send the key", async () => {
