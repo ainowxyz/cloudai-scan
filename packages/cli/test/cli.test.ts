@@ -198,6 +198,11 @@ describe("provider SDK imports", () => {
     ["continued.py", `import os, \\\n    anthropic`],
     ["windows.py", `\uFEFFimport anthropic\r\n`],
     ["tight.py", `from anthropic import(Anthropic)`],
+    ["after_docstring.py", `"""Don't call this twice."""\nfrom anthropic import Anthropic`],
+    ["quoted_quotes.py", `quote = '"""'\nimport openai\nother = "'''"`],
+    ["hash_in_string.py", `tag = "#"; note = """x"""\nimport openai`],
+    ["escaped_quote.py", `name = 'it\\'s'\nimport openai`],
+    ["quotes_in_comments.py", `# opens nothing: """\nimport openai\n# """`],
     ["lazy.ts", `const { createOpenAI } = await import("@ai-sdk/openai");`],
     ["lazy_split.ts", `export async function client() {\n  return import(\n    "openai",\n  );\n}`],
   ])("finds the SDK in %s", async (file, source) => {
@@ -216,6 +221,13 @@ describe("provider SDK imports", () => {
     ["docstring.py", `"""\nimport the records, groq them by id\nimport data, together with metadata\nimport groq queries by hand\nfrom cohere embeddings we build the index\n"""`],
     // Vercel's UI, MCP and gateway packages call no provider directly.
     ["chat.tsx", `import { useChat } from "@ai-sdk/react";\nimport { createGateway } from "@ai-sdk/gateway";\nimport { createMCPClient } from "@ai-sdk/mcp";`],
+    // An example inside a string is not run.
+    ["example.py", `"""\nimport os, anthropic\n"""`],
+    ["indented_example.py", `def ask():\n    r'''Usage:\n\n    from openai import OpenAI\n    '''`],
+    ["value.py", `SNIPPET = f"""\nimport cohere\n"""`],
+    ["escaped_end.py", `"""\nClose with \\"""\nimport openai\n"""`],
+    ["continued_string.py", `hint = "run \\\r\nimport openai"`],
+    ["never_closed.py", `"""\nimport openai`],
   ])("does not take %s for a provider SDK", async (file, source) => {
     expect((await sdkRule(file, source)).status).toBe("not_applicable");
   });

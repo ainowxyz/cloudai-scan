@@ -35,6 +35,12 @@ const IMPORT_RE = new RegExp(
  */
 const PY_IMPORT_RE = /^[ \t\f\uFEFF]*(?:from[ \t]+([A-Za-z_][\w.]*)[ \t]+)?import\b[ \t]*(\([\w\s.,]*\)|[^\n;]+)/gm;
 const PY_NAME_RE = /^(?:\*|[A-Za-z_][\w.]*(?:\s+as\s+[A-Za-z_]\w*)?)$/;
+/**
+ * A Python comment or string. One pattern for both, read from left to right, so that a "#" in a string starts no
+ * comment and a quote in a comment starts no string. A string that is never closed runs as far as it could: to the end
+ * of the file when it has three quotes, else to the end of its line.
+ */
+const PY_COMMENT_OR_STRING_RE = /#[^\r\n]*|"""[^"\\]*(?:(?:\\[\s\S]|"(?!""))[^"\\]*)*(?:"""|\\?$)|'''[^'\\]*(?:(?:\\[\s\S]|'(?!''))[^'\\]*)*(?:'''|\\?$)|"[^"\\\r\n]*(?:\\(?:\r\n|[\s\S])[^"\\\r\n]*)*"?|'[^'\\\r\n]*(?:\\(?:\r\n|[\s\S])[^'\\\r\n]*)*'?/g;
 const HOST_RE = /https?:\/\/([a-z0-9.-]+\.[a-z]{2,})(?::\d+)?/gi;
 const AI_RUN_RE = /\b(?:env|ctx\.env|c\.env|this\.env)\.AI\.run\s*\(/;
 const GATEWAY_RE = /gateway\s*:\s*\{|gateway\.ai\.cloudflare\.com|cf-aig-|\/ai-gateway\/|gatewayId|createAI\(|aiGateway|AI_GATEWAY/i;
@@ -73,12 +79,12 @@ async function walk(root: string, out: string[], notScanned: string[]): Promise<
 }
 
 /**
- * The modules a Python file imports. Only a whole, well-formed statement counts, so that a line of prose in a docstring
- * that starts with "import" or "from" is not taken for one.
+ * The modules a Python file imports. Comments and the insides of strings are set aside first, so that an example in a
+ * docstring is not taken for an import, and only a whole, well-formed statement counts.
  */
 function pythonImports(text: string): string[] {
   const out: string[] = [];
-  const code = text.replace(/#.*$/gm, "").replace(/\\\r?\n/g, " ");
+  const code = text.replace(PY_COMMENT_OR_STRING_RE, (found) => (found.startsWith("#") ? "" : '""')).replace(/\\\r?\n/g, " ");
   for (const [, from, list] of code.matchAll(PY_IMPORT_RE)) {
     const parts = list!.trim().replace(/^\(|\)$/g, "").split(",").map((p) => p.trim()).filter(Boolean);
     if (!parts.every((p) => PY_NAME_RE.test(p))) continue;
