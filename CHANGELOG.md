@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Rules version 2026.12.4. (2026.12.2 added Azure OpenAI, AZO-001 to AZO-006, and AWS Bedrock, BDK-001 to BDK-006.) Results can change for BDK-002, BDK-003, BDK-004 and BDK-006, and BDK-007 is new.
+Rules version 2026.12.7. (2026.12.2 added Azure OpenAI, AZO-001 to AZO-006, and AWS Bedrock, BDK-001 to BDK-006.) Results can change for BDK-002, BDK-003, BDK-004, BDK-006, WRK-004, ZONE-001 and ZONE-002, and BDK-007 is new.
 
 - **BDK-002 is narrower.** It passes on content filters or denied topics. A guardrail with only a sensitive-information filter passed it before and now does not. BDK-002 no longer answers the data loss question (GAI-09).
 - New BDK-007 passes when a guardrail blocks or masks a PII type or a regex pattern, and answers GAI-09. It fails when there are guardrails and none does, so an AWS Bedrock result can change from Pass to Fail.
@@ -15,6 +15,13 @@ Rules version 2026.12.4. (2026.12.2 added Azure OpenAI, AZO-001 to AZO-006, and 
 - AZO-006, OAI-009, OAI-010 and AIG-007 publish a fine-tuned model as its base model followed by "(fine-tuned)", not as an ID that carries a name the customer chose. The full ID is in evidence. Where several share a line it starts with their number ("2 × "). Long lists are still cut (after 25 names, or 49 for AZO-006), so the lines can add up to less than the count.
 - AZO-006 also writes identical deployments as one line and one table row with their number. A model on more than one row has its SKU and region in the row name.
 - A model reported with its provider in front, or as an AWS ARN, is masked like any other: no fine-tune owner, chosen name or account ID in a published result.
+- WRK-004 compares Access applications with what a route actually serves. A `*.example.com/*` route is no longer covered by an application for `example.com` alone: it passed and is now Needs review. An application for `*.example.com` now covers that route, a `*-api.example.com/*` route, and hostnames one level under `example.com` (all were Needs review). A `*example.com/*` route needs applications for both `example.com` and `*.example.com`.
+- ZONE-001 and ZONE-002 count only rules that block or challenge (`block`, `challenge`, `js_challenge`, `managed_challenge`). A rate limiting rule that only logs, and a custom rule that only skips or logs, passed them before.
+- Cloudflare account: every page of the API Shield operations list is read. Only the first 50 were, so ZONE-001 could not settle on a zone whose labelled endpoint came later. A list that cannot be read in full is recorded as an error.
+- Connectors: a request that fails for a passing reason (408, 425, 429, 5xx, a broken connection or a timeout) is sent again, at most twice more, after 1 and then 2 seconds, or after as long as Retry-After asks when that is longer. A provider that asks for more than 30 seconds is not asked again. A timeout is retried once. Before, one rate limit left the values behind that endpoint Not readable.
+- Those limits are per request. One collection also spends at most 30 seconds, all its requests together, on waiting and sending again (`RETRY_BUDGET_MS`). A repeat gets only what is left of that time, a wait that would use all of it is not started, and after that a failure is reported at once, so retries add at most 30 seconds to a collection. Checking a credential has only the limits per request, so with a provider that does not answer it can now take about a minute instead of 30 seconds.
+- Connectors: a credential with a character that cannot be sent in a request header fails at once, and the error no longer repeats it. `verify()` reports it as `refused`, not `unavailable`.
+- Connectors: `getJson` checks the headers it actually sends, and removes the keys in them from the provider's error messages. `init.headers` can be an object, a `Headers` or a list of pairs (only an object was sent as given before), and a name there replaces the same name in `headers` whatever its case. Every key sent (`authorization`, `x-api-key`, `x-amz-security-token`) is removed; before, only one was, so an AWS session token repeated in a message stayed in it.
 
 ## 0.2.7 — 2026-12-12
 
