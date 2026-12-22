@@ -113,11 +113,14 @@ export const openaiConnector: Connector<"openai"> = {
         }
         read++;
         const at = `/projects/${p.id}`;
-        const [keys, sas, rl, alerts, limit, retention, perms] = await Promise.all([
+        // At most four requests at once: a burst of all seven is more likely to be rate limited, which leaves a setting unread.
+        const [keys, sas, rl, alerts] = await Promise.all([
           attempt(`GET ${at}/api_keys`, () => listAll<any>(`${at}/api_keys`, headers)),
           attempt(`GET ${at}/service_accounts`, () => listAll<any>(`${at}/service_accounts`, headers)),
           attempt(`GET ${at}/rate_limits`, () => listAll<any>(`${at}/rate_limits`, headers)),
           attempt(`GET ${at}/spend_alerts`, () => listAll<any>(`${at}/spend_alerts`, headers)),
+        ]);
+        const [limit, retention, perms] = await Promise.all([
           attemptOrNone(`GET ${at}/spend_limit`, NO_SPEND_LIMIT, () => getJson<{ threshold_amount?: number }>(`${BASE}${at}/spend_limit`, headers)),
           attempt(`GET ${at}/data_retention`, () => getJson<{ type?: string }>(`${BASE}${at}/data_retention`, headers)),
           attemptOrNone(`GET ${at}/model_permissions`, NO_MODEL_PERMISSIONS, () => getJson<{ mode?: string; model_ids?: unknown[] }>(`${BASE}${at}/model_permissions`, headers)),

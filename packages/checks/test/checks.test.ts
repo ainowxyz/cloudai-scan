@@ -77,6 +77,8 @@ describe("openai", () => {
     expect(status(f, "OAI-004").summary).toBe("Spend limits could not be read for 1 active project.");
     // With nothing matching in the projects read, the others may still hold limits for the models used.
     expect(status({ ...f, modelsUsed30d: ["gpt-9"] }, "OAI-009").status).toBe("unverifiable");
+    // With no model used at all, a project not read cannot hide anything.
+    expect(status({ ...f, modelsUsed30d: [] }, "OAI-009").status).toBe("not_applicable");
   });
 
   it("flags stale and user-owned keys with remediation", () => {

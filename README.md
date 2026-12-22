@@ -21,7 +21,7 @@ Repository /work/app (14 relevant files, 1 wrangler configs)  score 40/100  (2 p
 | Rule | Severity | Finds |
 |---|---|---|
 | REPO-001 | high | direct calls to `api.openai.com`, `api.anthropic.com`, Gemini, Mistral, Cohere, OpenRouter, Groq… that bypass AI Gateway |
-| REPO-002 | medium | provider SDKs (`openai`, `@anthropic-ai/sdk`, `@google/genai`, the Vercel AI SDK's `@ai-sdk/*` providers, Python `anthropic`, `google.genai`, `mistralai`…) with no gateway base URL in the file |
+| REPO-002 | medium | provider SDKs (`openai`, `@anthropic-ai/sdk`, `@google/genai`, the Vercel AI SDK's provider packages such as `@ai-sdk/openai`, Python `anthropic`, `google.genai`, `mistralai`…) with no gateway base URL in the file |
 | REPO-003 | low | `env.AI.run()` without a gateway id |
 | REPO-004 | high | provider keys committed as plaintext `vars` |
 | REPO-005 | medium | MCP server code with no Access or OAuth check anywhere in the repo |

@@ -32,8 +32,16 @@ export function isProviderHost(host: string): boolean {
 
 export const GATEWAY_HOSTS = ["gateway.ai.cloudflare.com", "/ai-gateway/", "ai-gateway"];
 
-/** The Vercel AI SDK's packages for one provider each, `@ai-sdk/<name>`. */
-const AI_SDK_PROVIDERS = ["amazon-bedrock", "anthropic", "azure", "cohere", "deepseek", "google", "google-vertex", "groq", "mistral", "openai", "perplexity", "replicate", "togetherai", "xai"];
+/**
+ * The Vercel AI SDK's packages for one provider each, `@ai-sdk/<name>`. Named one by one: most other packages in that
+ * scope (UI hooks, MCP, telemetry, the gateway) call no provider, so a new provider is added here.
+ */
+const AI_SDK_PROVIDERS = [
+  "alibaba", "amazon-bedrock", "anthropic", "anthropic-aws", "assemblyai", "azure", "baseten", "black-forest-labs", "bytedance", "cartesia",
+  "cerebras", "cohere", "deepgram", "deepinfra", "deepseek", "elevenlabs", "fal", "fireworks", "fish-audio", "gladia", "gmicloud", "google",
+  "google-vertex", "groq", "huggingface", "hume", "klingai", "lmnt", "luma", "minimax", "mistral", "moonshotai", "openai", "perplexity",
+  "prodia", "quiverai", "replicate", "revai", "togetherai", "vercel", "voyage", "xai", "zai",
+];
 
 /** SDK packages that call providers directly unless configured with a gateway base URL. */
 export const PROVIDER_SDKS = ["openai", "@anthropic-ai/sdk", "@google/generative-ai", "@google/genai", "@mistralai/mistralai", "cohere-ai", "groq-sdk", "@huggingface/inference", "together-ai", ...AI_SDK_PROVIDERS.map((p) => `@ai-sdk/${p}`)];

@@ -10,11 +10,12 @@ const MAX_FILES = 5000;
 const MAX_BYTES = 512 * 1024;
 
 const IMPORT_RE = /(?:^|\n)\s*(?:import\s+(?:[^'"]*?\s+from\s+)?|export\s+[^'"]*?\s+from\s+)['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)|^\s*(?:from|import)\s+([A-Za-z_][\w.]*)/gm;
-/** IMPORT_RE takes the first module a Python statement names. This reads the rest: `import os, anthropic` and `from google import genai`. */
-const PY_NAMES_RE = /^[ \t]*(?:from[ \t]+(google)[ \t]+)?import[ \t]+(\([^)]*\)|[^\n#;]+)/gm;
+/** A Python import statement: the module after `from`, if any, and the names after `import`. */
+const PY_IMPORT_RE = /^[ \t\f\uFEFF]*(?:from[ \t]+([A-Za-z_][\w.]*)[ \t]+)?import\b[ \t]*(\([^)]*\)|[^\n;]+)/gm;
+const PY_NAME_RE = /^(?:\*|[A-Za-z_][\w.]*(?:\s+as\s+[A-Za-z_]\w*)?)$/;
 const HOST_RE = /https?:\/\/([a-z0-9.-]+\.[a-z]{2,})(?::\d+)?/gi;
 const AI_RUN_RE = /\b(?:env|ctx\.env|c\.env|this\.env)\.AI\.run\s*\(/;
-const GATEWAY_RE = /gateway\s*:\s*\{|gateway\.ai\.cloudflare\.com|cf-aig-|\/ai-gateway\/|gatewayId|createAI\(|aiGateway|AI_GATEWAY/i;
+const GATEWAY_RE = /gateway\s*:\s*\{|\.AI\.gateway\s*\(|gateway\.ai\.cloudflare\.com|cf-aig-|\/ai-gateway\/|gatewayId|createAI\(|aiGateway|AI_GATEWAY/i;
 const MCP_RE = /McpServer|McpAgent|@modelcontextprotocol|createMcpHandler|agents\/mcp|workers-mcp/;
 const ACCESS_RE = /cf-access-jwt-assertion|Cf-Access-Jwt-Assertion|cloudflareaccess\.com|OAuthProvider|workers-oauth-provider|requireAccess|access\.jwt|aud\s*:\s*env\.(ACCESS|POLICY)_AUD/i;
 
@@ -48,21 +49,35 @@ async function walk(root: string, out: string[], notScanned: string[]): Promise<
   }
 }
 
+/**
+ * The modules a Python file imports. Only a whole, well-formed statement counts, so that a line of prose in a docstring
+ * that starts with "import" or "from" is not taken for one.
+ */
+function pythonImports(text: string): string[] {
+  const out: string[] = [];
+  const code = text.replace(/#.*$/gm, "").replace(/\\\r?\n/g, " ");
+  for (const [, from, list] of code.matchAll(PY_IMPORT_RE)) {
+    const parts = list!.trim().replace(/^\(|\)$/g, "").split(",").map((p) => p.trim()).filter(Boolean);
+    if (!parts.every((p) => PY_NAME_RE.test(p))) continue;
+    const names = parts.map((p) => p.split(/\s+/)[0]!);
+    if (!from) out.push(...names);
+    // `google` is a namespace shared by many libraries, so the name imported from it says which one.
+    else out.push(from, ...(from === "google" ? names.map((n) => `google.${n}`) : []));
+  }
+  return out;
+}
+
 async function scanSource(root: string, file: string): Promise<RepoFileFact | null> {
   const s = await stat(file);
   if (s.size > MAX_BYTES) return null;
   const text = await readFile(file, "utf8");
   const imports = new Set<string>();
-  for (const m of text.matchAll(IMPORT_RE)) {
-    const spec = m[1] ?? m[2] ?? m[3];
-    if (spec) imports.add(spec);
-  }
   if (file.endsWith(".py")) {
-    for (const [, from, names] of text.matchAll(PY_NAMES_RE)) {
-      for (const part of names!.replace(/#.*$/gm, "").replace(/[()]/g, "").split(",")) {
-        const name = part.trim().split(/\s+/)[0]!;
-        if (/^[A-Za-z_][\w.]*$/.test(name)) imports.add(from ? `${from}.${name}` : name);
-      }
+    for (const name of pythonImports(text)) imports.add(name);
+  } else {
+    for (const m of text.matchAll(IMPORT_RE)) {
+      const spec = m[1] ?? m[2] ?? m[3];
+      if (spec) imports.add(spec);
     }
   }
   const hosts = new Set<string>();

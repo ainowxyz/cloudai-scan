@@ -155,6 +155,14 @@ describe("account scan exit code", () => {
     expect(await account()).toBe(2);
   });
 
+  it("reads AI Gateway with an account-owned token, which the user token check refuses", async () => {
+    cloudflare((url) => (url.endsWith("/user/tokens/verify") ? { status: 401, body: { errors: [{ message: "Invalid API Token" }] } } : undefined));
+    expect(await account()).toBe(0);
+    expect(await account("--only-gateway")).toBe(0);
+    expect(out).toContain("AI Gateway (0 gateways)");
+    expect(err).toBe("");
+  });
+
   it("still exits 1 for a failing check when the other part could not be read", async () => {
     cloudflare((url) => openGateway(url) ?? (inventory(url) ? refused : undefined));
     expect(await account()).toBe(1);
@@ -173,6 +181,11 @@ describe("provider SDK imports", () => {
     ["ai.ts", `import { createOpenAI } from "@ai-sdk/openai";`],
     ["claude.ts", `import { anthropic } from "@ai-sdk/anthropic";`],
     ["vertex.ts", `import { createVertexAnthropic } from "@ai-sdk/google-vertex/anthropic";`],
+    ["fireworks.ts", `import { fireworks } from "@ai-sdk/fireworks";`],
+    ["cerebras.ts", `import { cerebras } from "@ai-sdk/cerebras";`],
+    ["deepinfra.ts", `import { deepinfra } from "@ai-sdk/deepinfra";`],
+    ["hf.ts", `import { huggingface } from "@ai-sdk/huggingface";`],
+    ["voice.ts", `import { elevenlabs } from "@ai-sdk/elevenlabs";`],
     ["claude.py", `from anthropic import Anthropic`],
     ["groq_client.py", `import groq`],
     ["co.py", `import cohere`],
@@ -181,6 +194,10 @@ describe("provider SDK imports", () => {
     ["gemini_list.py", `from google import (\n    auth,  # credentials\n    genai as g,\n)`],
     ["legacy.py", `import google.generativeai as genai`],
     ["several.py", `import os, anthropic as claude`],
+    ["bracket.py", `from google import (\n    auth,  # (credentials)\n    genai,\n)`],
+    ["continued.py", `import os, \\\n    anthropic`],
+    ["windows.py", `\uFEFFimport anthropic\r\n`],
+    ["tight.py", `from anthropic import(Anthropic)`],
   ])("finds the SDK in %s", async (file, source) => {
     const r = await sdkRule(file, source);
     expect([r.status, r.evidence]).toEqual(["fail", [file]]);
@@ -193,7 +210,16 @@ describe("provider SDK imports", () => {
     ["types.py", `from anthropic.types import MessageParam`],
     ["own.py", `from providers.anthropic import client\nfrom .cohere import other`],
     ["storage.py", `from google import auth\nfrom google.cloud import storage`],
+    // Prose that starts a line with "import" or "from" is not an import.
+    ["docstring.py", `"""\nimport the records, groq them by id\nimport data, together with metadata\nimport groq queries by hand\nfrom cohere embeddings we build the index\n"""`],
+    // Vercel's UI, MCP and gateway packages call no provider directly.
+    ["chat.tsx", `import { useChat } from "@ai-sdk/react";\nimport { createGateway } from "@ai-sdk/gateway";\nimport { createMCPClient } from "@ai-sdk/mcp";`],
   ])("does not take %s for a provider SDK", async (file, source) => {
     expect((await sdkRule(file, source)).status).toBe("not_applicable");
+  });
+
+  it("takes a base URL from the AI binding as a gateway reference", async () => {
+    const source = `import { createOpenAI } from "@ai-sdk/openai";\nconst openai = createOpenAI({ baseURL: await env.AI.gateway("my-gw").getUrl("openai") });`;
+    expect((await sdkRule("binding.ts", source)).status).toBe("pass");
   });
 });

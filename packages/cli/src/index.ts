@@ -82,8 +82,9 @@ export async function main(argv: string[]): Promise<number> {
     }
     const creds = { secret, accountId };
     const gw = await cloudflareAiGatewayConnector.verify(creds);
-    if (gw.ok) {
-      const c = await cloudflareAiGatewayConnector.collect(creds);
+    const c = await cloudflareAiGatewayConnector.collect(creds);
+    // The gateway verify asks about a user token and refuses an account-owned one, so gateways that were read still count.
+    if (gw.ok || c.facts.gateways) {
       sections.push({ title: `AI Gateway (${c.facts.gateways?.length ?? "unreadable"} gateways)`, results: runChecks("cloudflare-ai-gateway", c.facts), errors: c.errors });
     } else {
       sections.push({ title: "AI Gateway", results: [], errors: [{ endpoint: "verify", status: 0, message: gw.error ?? "not readable" }] });

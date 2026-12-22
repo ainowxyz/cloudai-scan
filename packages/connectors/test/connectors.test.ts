@@ -254,7 +254,7 @@ describe("openai connector on a large organization", () => {
 
   afterEach(() => vi.restoreAllMocks());
 
-  it("reads the settings of one project at the same time", async () => {
+  it("reads the settings of one project a few at a time, to spare the admin API", async () => {
     const answer = organization({ active: 2 });
     let open = 0;
     let most = 0;
@@ -265,7 +265,7 @@ describe("openai connector on a large organization", () => {
       return new Response(JSON.stringify(answer(String(input))!.body));
     });
     await collect();
-    expect(most).toBe(7);
+    expect(most).toBe(4);
   });
 
   it("keeps one copy of a rate limit that several projects share, which changes no result", async () => {

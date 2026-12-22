@@ -264,8 +264,9 @@ export const openaiChecks: CheckDefinition<OpenAIFacts>[] = [
         return { name: m, values: [rpm, tpm] };
       });
       const observed = perModel.map(({ name, values: [rpm, tpm] }) => `${name}: ${[rpm && `${rpm} requests per minute`, tpm && `${tpm} tokens per minute`].filter(Boolean).join(", ")}`);
+      // With no model used at all, a project not read cannot hide any limit for one.
       if (observed.length === 0)
-        return gap
+        return gap && used?.length !== 0
           ? notReadable(`No rate limits were found for the models used in the last 30 days, and rate limits could not be read for ${gap}.`)
           : notApplicable("No rate limits were returned for the models used in the last 30 days.");
       const table = { subject: "Model", columns: ["Requests per minute", "Tokens per minute"], rows: perModel };
