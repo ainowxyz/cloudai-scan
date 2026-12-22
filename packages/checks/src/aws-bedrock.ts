@@ -251,12 +251,15 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
         }
         return notApplicable(`No application inference profiles, provisioned throughputs or custom models found in ${f.region}.`);
       }
-      const groups = new Map<string, { kind: string; model: string | null; count: number }>();
+      // A profile copied from a cross-region profile lists its model once for each region it can send requests to.
+      const elsewhere = (arn: string | null) => !!arn && arn.split(":")[3] !== f.region;
+      const groups = new Map<string, { kind: string; model: string | null; count: number; elsewhere?: boolean }>();
       for (const r of resources) {
         const model = [...new Set(r.arns.map(foundationModel).filter(Boolean))].join(", ") || null;
         const key = `${r.kind} ${model}`;
         const group = groups.get(key) ?? { kind: r.kind, model, count: 0 };
         group.count++;
+        group.elsewhere ||= r.arns.some(elsewhere);
         groups.set(key, group);
       }
       const listed = [...groups.values()].slice(0, 49);
@@ -266,14 +269,14 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
         summary: `${pluralise(resources.length, "Bedrock model resource")} found in ${f.region}${partialNote}.`,
         evidence: resources.slice(0, 50).map((r) => r.detail),
         observed: [
-          ...listed.map((g) => `${pluralise(g.count, g.kind.toLowerCase())}${g.model ? ` on ${g.model}` : ""} in ${f.region}`),
+          ...listed.map((g) => `${pluralise(g.count, g.kind.toLowerCase())}${g.model ? ` on ${g.model}` : ""} in ${f.region}${g.elsewhere ? ", may be processed in other regions" : ""}`),
           ...(missingCategories.length > 0 ? [`Not readable: ${missingCategories.join(", ")}`] : []),
         ],
         // The row name carries the kind as well as the model, so that no two rows have the same name.
         table: {
           subject: "Resource",
           columns: ["Count", "Region"],
-          rows: listed.map((g) => ({ name: g.model ? `${g.kind} on ${g.model}` : `${g.kind}, foundation model not shown`, values: [String(g.count), f.region] })),
+          rows: listed.map((g) => ({ name: g.model ? `${g.kind} on ${g.model}` : `${g.kind}, foundation model not shown`, values: [String(g.count), g.elsewhere ? `${f.region}, may use other regions` : f.region] })),
         },
       };
     },
