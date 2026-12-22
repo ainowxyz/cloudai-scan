@@ -10,6 +10,7 @@ import {
   getJson,
   openaiConnector,
   retryBudget,
+  type RetryBudget,
   UnsendableCredentialError,
 } from "../src/index.js";
 
@@ -102,32 +103,23 @@ describe("a request that fails for a passing reason", () => {
     expect(sent).toEqual([0]);
   });
 
-  // Such a value fails the same way every time, and the runtime's own message can repeat the whole of it.
-  it.each(["sk-admin-\u20ac-test", "sk-admin-line\nbreak"])("is not sent at all when the key cannot go in a header (%j)", async (key) => {
-    let sent = 0;
-    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
-      sent++;
-      new Headers(init.headers);
-      return ok();
-    });
+  // Such a value fails the same way every time, and the runtime's own message can repeat the whole of it. `Headers`
+  // cannot hold the first two. It takes the other three, and fetch then refuses to send them.
+  it.each(["sk-admin-\u20ac-test", "sk-admin-line\nbreak", "sk-admin-soft\x0bbreak", "sk-admin-\x1b[0m", "sk-admin-del\x7f"])("is not sent at all when the key cannot go in a header (%j)", async (key) => {
+    const sent = answerInTurn();
     const err = await settle(getJson(URL_USERS, { authorization: `Bearer ${key}` }));
-    expect(err).toBeInstanceOf(TypeError);
+    expect(err).toBeInstanceOf(UnsendableCredentialError);
     expect((err as Error).message).not.toContain("sk-admin");
-    expect(sent).toBe(0);
+    expect(sent).toEqual([]);
   });
 
   // `init.headers` go over the `headers` argument, so a key can arrive that way too.
-  it("is not sent at all when a key in init.headers cannot go in a header", async () => {
-    let sent = 0;
-    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
-      sent++;
-      new Headers(init.headers);
-      return ok();
-    });
-    const err = await settle(getJson(URL_USERS, {}, { headers: { authorization: "Bearer sk-admin-line\nbreak" } }));
+  it.each(["sk-admin-line\nbreak", "sk-admin-soft\x0bbreak"])("is not sent at all when a key in init.headers cannot go in a header (%j)", async (key) => {
+    const sent = answerInTurn();
+    const err = await settle(getJson(URL_USERS, {}, { headers: { authorization: `Bearer ${key}` } }));
     expect(err).toBeInstanceOf(UnsendableCredentialError);
     expect((err as Error).message).not.toContain("sk-admin");
-    expect(sent).toBe(0);
+    expect(sent).toEqual([]);
   });
 
   // A provider's message can repeat what it was sent. The stand-in here repeats every header but `accept`, without the
@@ -153,9 +145,9 @@ describe("a request that fails for a passing reason", () => {
     expect(err).toMatchObject({ status: 401, message });
   });
 
-  it("is refused, not called unavailable, when a credential check cannot send the key", async () => {
+  it.each(["sk-admin-line\nbreak", "sk-admin-soft\x0bbreak"])("is refused, not called unavailable, when a credential check cannot send the key (%j)", async (secret) => {
     const sent = answerInTurn();
-    const result = await settle(openaiConnector.verify({ secret: "sk-admin-line\nbreak" }));
+    const result = await settle(openaiConnector.verify({ secret }));
     expect(result).toMatchObject({ ok: false, reason: "refused", error: expect.stringContaining("cannot be sent") });
     expect(JSON.stringify(result)).not.toContain("sk-admin");
     expect(sent).toEqual([]);
@@ -175,6 +167,15 @@ describe("a request that fails for a passing reason", () => {
     expect(await settle(getJson(URL_USERS, {}, { budget: retryBudget() }))).toMatchObject({ status: 429 });
     expect(Date.now() - NOW.getTime()).toBe(0);
     expect(sent).toEqual([0]);
+  });
+
+  // Requests that share a budget can run side by side: one repeat may use up the time while another still waits.
+  it("does not send again once a request running beside it has used up the time", async () => {
+    const sent = answerInTurn(failed(429), failed(429, { "retry-after": "5" }), "hang");
+    const budget: RetryBudget = { leftMs: 8000 };
+    const both = await settle(Promise.allSettled([getJson(URL_USERS, {}, { budget }), getJson(URL_USERS, {}, { budget })]));
+    expect(both).toMatchObject([{ reason: { status: 429 } }, { reason: { status: 429 } }]);
+    expect(sent).toEqual([0, 0, 1]);
   });
 
   it("stops waiting when the caller cancels", async () => {

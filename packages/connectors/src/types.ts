@@ -186,6 +186,9 @@ export function redact(text: string, ...secrets: (string | undefined)[]): string
 /** The request headers that carry a credential. */
 const CREDENTIAL_HEADERS = ["authorization", "x-api-key", "x-amz-security-token"];
 
+/** A character fetch refuses to send in a header value. `Headers` itself takes most control characters. */
+const UNSENDABLE = /[^\t\x20-\x7e\x80-\xff]/;
+
 /** How long one try of a request may take, from sending it to the end of its body. */
 export const REQUEST_TIMEOUT_MS = 30_000;
 
@@ -271,6 +274,8 @@ export async function getJson<T>(url: string, headers: Record<string, string>, i
   } catch {
     throw new UnsendableCredentialError();
   }
+  // Left to fetch, this would look like a broken connection and be tried again.
+  if (Object.values(sent).some((value) => UNSENDABLE.test(value))) throw new UnsendableCredentialError();
   const secrets = CREDENTIAL_HEADERS.map((name) => sent[name]?.replace(/^Bearer\s+/i, ""));
   const endpoint = redact(url.split("?")[0]!, ...secrets);
   const send = async (limitMs: number): Promise<T> => {
@@ -309,6 +314,8 @@ export async function getJson<T>(url: string, headers: Record<string, string>, i
   // A repeat gets no longer than what is left of the budget. When that cuts it off, the failure before it is reported:
   // the shortened try says nothing about the provider.
   const sendAgain = async (earlier: unknown): Promise<T> => {
+    // A request running beside this one can use up a shared budget while this one waits.
+    if (budget && budget.leftMs <= 0) throw earlier;
     const limitMs = budget ? Math.min(timeoutMs, budget.leftMs) : timeoutMs;
     const started = Date.now();
     try {
