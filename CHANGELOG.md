@@ -5,7 +5,7 @@
 Rules version 2026.12.4. (2026.12.2 added Azure OpenAI, AZO-001 to AZO-006, and AWS Bedrock, BDK-001 to BDK-006.) Results can change for BDK-002, BDK-003, BDK-004 and BDK-006, and BDK-007 is new.
 
 - **BDK-002 is narrower.** It passes on content filters or denied topics. A guardrail with only a sensitive-information filter passed it before and now does not. BDK-002 no longer answers the data loss question (GAI-09).
-- New BDK-007 passes when a guardrail blocks or masks a PII type or a regex pattern, and answers GAI-09. It fails when there are guardrails and none does, so an AWS Bedrock score can go down.
+- New BDK-007 passes when a guardrail blocks or masks a PII type or a regex pattern, and answers GAI-09. It fails when there are guardrails and none does, so an AWS Bedrock result can change from Pass to Fail.
 - In a region with no guardrail, BDK-007 is Not applicable, as BDK-003 and BDK-004 are: there is no filter to read, and BDK-002 fails for the missing guardrail. The data loss question (GAI-09) then has no AWS Bedrock line. Before, it showed BDK-002's fail.
 - BDK-002, BDK-003, BDK-004 and BDK-007 read the latest published version of each guardrail, not its working draft. A change saved and never published no longer counts. A guardrail never published is still read as its draft, and the result says so. One more request is sent per guardrail.
 - BDK-003 says that with InvokeModel the prompt-attack filter applies only to input marked with guardrail input tags.
