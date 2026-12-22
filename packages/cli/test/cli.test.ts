@@ -1,3 +1,4 @@
+import { runChecks } from "@cloudaisecurity/checks";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -159,5 +160,40 @@ describe("account scan exit code", () => {
     expect(await account()).toBe(1);
     // Nothing fails under --fail-on none, but the part not read still does.
     expect(await account("--fail-on", "none")).toBe(2);
+  });
+});
+
+describe("provider SDK imports", () => {
+  const sdkRule = async (file: string, source: string) => {
+    await writeFile(path.join(dir, file), source);
+    return runChecks("repo", await scanRepo(dir)).find((r) => r.id === "REPO-002")!;
+  };
+
+  it.each([
+    ["ai.ts", `import { createOpenAI } from "@ai-sdk/openai";`],
+    ["claude.ts", `import { anthropic } from "@ai-sdk/anthropic";`],
+    ["vertex.ts", `import { createVertexAnthropic } from "@ai-sdk/google-vertex/anthropic";`],
+    ["claude.py", `from anthropic import Anthropic`],
+    ["groq_client.py", `import groq`],
+    ["co.py", `import cohere`],
+    ["mistral.py", `from mistralai.client import Mistral`],
+    ["gemini.py", `from google import genai`],
+    ["gemini_list.py", `from google import (\n    auth,  # credentials\n    genai as g,\n)`],
+    ["legacy.py", `import google.generativeai as genai`],
+    ["several.py", `import os, anthropic as claude`],
+  ])("finds the SDK in %s", async (file, source) => {
+    const r = await sdkRule(file, source);
+    expect([r.status, r.evidence]).toEqual(["fail", [file]]);
+  });
+
+  it.each([
+    // The npm package "groq" is Sanity's query language.
+    ["sanity.ts", `import groq from "groq";`],
+    ["types.ts", `import type { ChatCompletionMessageParam } from "openai/resources/chat";`],
+    ["types.py", `from anthropic.types import MessageParam`],
+    ["own.py", `from providers.anthropic import client\nfrom .cohere import other`],
+    ["storage.py", `from google import auth\nfrom google.cloud import storage`],
+  ])("does not take %s for a provider SDK", async (file, source) => {
+    expect((await sdkRule(file, source)).status).toBe("not_applicable");
   });
 });

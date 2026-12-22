@@ -10,6 +10,8 @@ const MAX_FILES = 5000;
 const MAX_BYTES = 512 * 1024;
 
 const IMPORT_RE = /(?:^|\n)\s*(?:import\s+(?:[^'"]*?\s+from\s+)?|export\s+[^'"]*?\s+from\s+)['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)|^\s*(?:from|import)\s+([A-Za-z_][\w.]*)/gm;
+/** IMPORT_RE takes the first module a Python statement names. This reads the rest: `import os, anthropic` and `from google import genai`. */
+const PY_NAMES_RE = /^[ \t]*(?:from[ \t]+(google)[ \t]+)?import[ \t]+(\([^)]*\)|[^\n#;]+)/gm;
 const HOST_RE = /https?:\/\/([a-z0-9.-]+\.[a-z]{2,})(?::\d+)?/gi;
 const AI_RUN_RE = /\b(?:env|ctx\.env|c\.env|this\.env)\.AI\.run\s*\(/;
 const GATEWAY_RE = /gateway\s*:\s*\{|gateway\.ai\.cloudflare\.com|cf-aig-|\/ai-gateway\/|gatewayId|createAI\(|aiGateway|AI_GATEWAY/i;
@@ -54,6 +56,14 @@ async function scanSource(root: string, file: string): Promise<RepoFileFact | nu
   for (const m of text.matchAll(IMPORT_RE)) {
     const spec = m[1] ?? m[2] ?? m[3];
     if (spec) imports.add(spec);
+  }
+  if (file.endsWith(".py")) {
+    for (const [, from, names] of text.matchAll(PY_NAMES_RE)) {
+      for (const part of names!.replace(/#.*$/gm, "").replace(/[()]/g, "").split(",")) {
+        const name = part.trim().split(/\s+/)[0]!;
+        if (/^[A-Za-z_][\w.]*$/.test(name)) imports.add(from ? `${from}.${name}` : name);
+      }
+    }
   }
   const hosts = new Set<string>();
   for (const m of text.matchAll(HOST_RE)) hosts.add(m[1]!.toLowerCase());

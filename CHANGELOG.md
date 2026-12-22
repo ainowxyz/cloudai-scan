@@ -3,6 +3,7 @@
 ## Unreleased
 
 - CLI: `account` exits 2 when no check could be settled for the AI Gateway or for the account inventory: the token is rejected, lacks the permissions, or every read failed. It exited 0 before, so a CI job with an expired token stayed green. `--fail-on none` does not change this; a token that only reads AI Gateway needs `--only-gateway`.
+- Repository scan: REPO-002 finds the Vercel AI SDK provider packages (`@ai-sdk/*`) and the Python modules `anthropic`, `google.genai`, `google.generativeai`, `mistralai`, `cohere`, `groq` and `together`, including `from google import genai`. A repository that uses one of them with no gateway reference in the same file now fails where it was Not applicable or passed. `PROVIDER_SDKS` gains the `@ai-sdk/*` names; `PYTHON_PROVIDER_SDKS` and `importsProviderSdk` are new.
 
 ## 0.2.7 — 2026-12-12
 
