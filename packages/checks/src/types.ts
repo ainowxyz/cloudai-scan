@@ -100,7 +100,10 @@ export interface OpenAIProjectFact {
   createdAt: string;
   apiKeys?: OpenAIApiKeyFact[];
   serviceAccountCount?: number;
-  /** GET …/rate_limits: one entry per model. */
+  /**
+   * GET …/rate_limits: one entry per model. An entry with the same model and limits as one an earlier project carries is
+   * not repeated, so the list is what this project adds: read the organization's limits across all projects.
+   */
   rateLimits?: { model: string; maxRequestsPer1Minute?: number; maxTokensPer1Minute?: number }[];
   /** GET …/spend_alerts: number of alerts. Alerts notify; they do not stop usage. */
   spendAlertCount?: number;
