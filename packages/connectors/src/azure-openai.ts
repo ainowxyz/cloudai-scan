@@ -1,5 +1,5 @@
 import type { AzureOpenAIAccountFact, AzureOpenAIDeploymentFact, AzureOpenAIFacts, AzureOpenAIRaiPolicyFact } from "@cloudaisecurity/checks";
-import { getJson, incompleteList, ProviderHttpError, type CollectResult, type Connector, type Credentials, type VerifyResult, verifyFailure } from "./types.js";
+import { getJson, incompleteList, ProviderHttpError, retryBudget, type CollectResult, type Connector, type Credentials, type RetryBudget, type VerifyResult, verifyFailure } from "./types.js";
 
 const ARM_BASE = "https://management.azure.com";
 const COGNITIVE_API_VERSION = "2024-10-01";
@@ -46,7 +46,7 @@ export function parseAzureCredentials(creds: Credentials): ParsedAzureCreds | { 
   return { tenantId: tenantId!, subscriptionId: subscriptionId!, resourceGroup, clientId, clientSecret };
 }
 
-async function fetchArmToken(parsed: ParsedAzureCreds): Promise<string> {
+async function fetchArmToken(parsed: ParsedAzureCreds, budget?: RetryBudget): Promise<string> {
   const body = new URLSearchParams({
     grant_type: "client_credentials",
     client_id: parsed.clientId,
@@ -56,7 +56,7 @@ async function fetchArmToken(parsed: ParsedAzureCreds): Promise<string> {
   const res = await getJson<{ access_token?: string }>(
     `https://login.microsoftonline.com/${encodeURIComponent(parsed.tenantId)}/oauth2/v2.0/token`,
     { "content-type": "application/x-www-form-urlencoded" },
-    { method: "POST", body },
+    { method: "POST", body, budget },
   );
   if (!res.access_token) {
     throw new ProviderHttpError("POST /oauth2/v2.0/token", 401, "Microsoft Entra ID did not return an access token.");
@@ -64,11 +64,11 @@ async function fetchArmToken(parsed: ParsedAzureCreds): Promise<string> {
   return res.access_token;
 }
 
-async function armListAll<T>(firstUrl: string, headers: Record<string, string>, maxPages = 20): Promise<T[]> {
+async function armListAll<T>(firstUrl: string, headers: Record<string, string>, budget: RetryBudget, maxPages = 20): Promise<T[]> {
   const out: T[] = [];
   let nextUrl: string | undefined = firstUrl;
   for (let i = 0; i < maxPages && nextUrl; i++) {
-    const page: { value?: unknown; nextLink?: string } = await getJson<{ value?: unknown; nextLink?: string }>(nextUrl, headers);
+    const page: { value?: unknown; nextLink?: string } = await getJson<{ value?: unknown; nextLink?: string }>(nextUrl, headers, { budget });
     if (!Array.isArray(page?.value)) {
       throw new ProviderHttpError(nextUrl.replace(ARM_BASE, "").split("?")[0]!, 502, "Unexpected Azure Resource Manager list response: missing value array.");
     }
@@ -158,6 +158,7 @@ export const azureOpenAIConnector: Connector<"azure-openai"> = {
 
     const errors: CollectResult<"azure-openai">["errors"] = [];
     const endpoints: string[] = [];
+    const budget = retryBudget();
     const attempt = async <T>(endpoint: string, fn: () => Promise<T>): Promise<T | undefined> => {
       endpoints.push(endpoint);
       try {
@@ -168,14 +169,14 @@ export const azureOpenAIConnector: Connector<"azure-openai"> = {
       }
     };
 
-    const token = await attempt("POST /oauth2/v2.0/token", () => fetchArmToken(parsed));
+    const token = await attempt("POST /oauth2/v2.0/token", () => fetchArmToken(parsed, budget));
     if (!token) {
       return { facts: { collectedAt: now.toISOString() }, errors, endpoints };
     }
     const headers = { authorization: `Bearer ${token}` };
 
     const rawAccounts = await attempt("GET /providers/Microsoft.CognitiveServices/accounts", () =>
-      armListAll<any>(accountsListUrl(parsed), headers),
+      armListAll<any>(accountsListUrl(parsed), headers, budget),
     );
     if (!rawAccounts) {
       return { facts: { collectedAt: now.toISOString() }, errors, endpoints };
@@ -189,7 +190,7 @@ export const azureOpenAIConnector: Connector<"azure-openai"> = {
       const props = raw.properties ?? {};
 
       const rawDeployments = await attempt(`GET ${name}/deployments`, () =>
-        armListAll<any>(`${ARM_BASE}${resourceId}/deployments?api-version=${COGNITIVE_API_VERSION}`, headers),
+        armListAll<any>(`${ARM_BASE}${resourceId}/deployments?api-version=${COGNITIVE_API_VERSION}`, headers, budget),
       );
       const deployments: AzureOpenAIDeploymentFact[] | undefined = rawDeployments?.map((d: any) => ({
         name: String(d?.name ?? ""),
@@ -200,12 +201,12 @@ export const azureOpenAIConnector: Connector<"azure-openai"> = {
       }));
 
       const rawRai = await attempt(`GET ${name}/raiPolicies`, () =>
-        armListAll<any>(`${ARM_BASE}${resourceId}/raiPolicies?api-version=${COGNITIVE_API_VERSION}`, headers),
+        armListAll<any>(`${ARM_BASE}${resourceId}/raiPolicies?api-version=${COGNITIVE_API_VERSION}`, headers, budget),
       );
       const raiPolicies: AzureOpenAIRaiPolicyFact[] | undefined = rawRai?.map(parseRaiPolicy);
 
       const rawDiag = await attempt(`GET ${name}/diagnosticSettings`, () =>
-        getJson<{ value?: unknown }>(`${ARM_BASE}${resourceId}/providers/Microsoft.Insights/diagnosticSettings?api-version=${INSIGHTS_API_VERSION}`, headers),
+        getJson<{ value?: unknown }>(`${ARM_BASE}${resourceId}/providers/Microsoft.Insights/diagnosticSettings?api-version=${INSIGHTS_API_VERSION}`, headers, { budget }),
       );
       const diagnosticLoggingEnabled =
         rawDiag === undefined || !Array.isArray(rawDiag.value)

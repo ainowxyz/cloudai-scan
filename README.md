@@ -37,8 +37,8 @@ Repository /work/app (14 relevant files, 1 wrangler configs)  score 40/100  (2 p
 | WRK-002 | low | AI Workers without observability |
 | WRK-003 | medium | AI Workers reachable only on `workers.dev` |
 | WRK-004 | high | MCP-looking Workers with no Cloudflare Access application. Reported as *needs review*, not as a failure: OAuth inside the Worker cannot be read from the account |
-| ZONE-001 | high | endpoints Cloudflare labelled `cf-llm` with no rate limiting rule |
-| ZONE-002 | medium | zones with LLM endpoints and neither Bot Fight Mode nor custom rules |
+| ZONE-001 | high | endpoints Cloudflare labelled `cf-llm` with no rate limiting rule that blocks or challenges |
+| ZONE-002 | medium | zones with LLM endpoints and neither Bot Fight Mode nor custom rules that block or challenge |
 | ACC-001 | info | AI surface inventory |
 
 Rules live in [`packages/checks`](packages/checks) (`@cloudaisecurity/checks`, MIT) and are the same code that powers [cloudaisecurity.com](https://cloudaisecurity.com/checks). Every result carries the API call and fields it was read from (`source`) and a sentence on what it does not show (`limits`).

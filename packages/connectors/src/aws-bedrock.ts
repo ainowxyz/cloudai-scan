@@ -1,6 +1,6 @@
 import type { AwsBedrockFacts, AwsBedrockGuardrailFact } from "@cloudaisecurity/checks";
 import { signAwsGetHeaders } from "./aws-sigv4.js";
-import { getJson, incompleteList, ProviderHttpError, type CollectResult, type Connector, type Credentials, type VerifyResult, verifyFailure } from "./types.js";
+import { getJson, incompleteList, ProviderHttpError, retryBudget, type CollectResult, type Connector, type Credentials, type RetryBudget, type VerifyResult, verifyFailure } from "./types.js";
 
 const REGION_RE = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
 const ACCESS_KEY_RE = /^(?:AKIA|ASIA)[A-Z0-9]{16}$/;
@@ -33,7 +33,7 @@ export function parseAwsBedrockCredentials(creds: Credentials): ParsedAwsBedrock
   return { region, accessKeyId: accessKeyId!, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) };
 }
 
-async function bedrockGet<T>(parsed: ParsedAwsBedrockCreds, path: string, now?: Date): Promise<T> {
+async function bedrockGet<T>(parsed: ParsedAwsBedrockCreds & { budget?: RetryBudget }, path: string, now?: Date): Promise<T> {
   const url = `https://bedrock.${parsed.region}.amazonaws.com${path}`;
   const headers = await signAwsGetHeaders({
     url,
@@ -44,7 +44,7 @@ async function bedrockGet<T>(parsed: ParsedAwsBedrockCreds, path: string, now?: 
     sessionToken: parsed.sessionToken,
     now,
   });
-  return getJson<T>(url, headers);
+  return getJson<T>(url, headers, { budget: parsed.budget });
 }
 
 async function bedrockListAll<T>(
@@ -166,6 +166,8 @@ export const awsBedrockConnector: Connector<"aws-bedrock"> = {
         endpoints: ["credentials"],
       };
     }
+    // One per collection: every bedrockGet below reads it from the parsed credential.
+    Object.assign(parsed, { budget: retryBudget() });
 
     const errors: CollectResult<"aws-bedrock">["errors"] = [];
     const endpoints: string[] = [];

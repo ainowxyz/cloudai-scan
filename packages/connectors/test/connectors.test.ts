@@ -17,6 +17,18 @@ function mockFetch(handler: Handler) {
 
 afterEach(() => vi.unstubAllGlobals());
 
+/** Runs `call` with the waits between retries skipped. */
+async function withoutWaiting<T>(call: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers();
+  try {
+    const pending = call();
+    await vi.runAllTimersAsync();
+    return await pending;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 const NOW = new Date("2026-11-03T00:00:00Z");
 
 describe("read-only allow-list", () => {
@@ -61,10 +73,10 @@ describe("request deadline", () => {
       });
       const pending = getJson("https://api.openai.com/v1/organization/users", { authorization: "Bearer sk-admin-test" }, undefined, 1000);
       const settled = expect(pending).rejects.toThrow(/No complete response within 1 seconds/);
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(3000);
       await settled;
       const run = openaiConnector.collect({ secret: "sk-admin-test" }, NOW);
-      await vi.advanceTimersByTimeAsync(31_000);
+      await vi.advanceTimersByTimeAsync(62_000);
       const r = await run;
       expect(r.facts.users).toBeUndefined();
       expect(r.errors.find((e) => e.endpoint === "GET /users")?.message).toMatch(/No complete response/);
@@ -404,7 +416,7 @@ describe("what a failed verify says about the credential", () => {
     for (const status of [408, 429, 500, 502, 503, 529])
       it(`${name}: ${status} says nothing about the credential`, async () => {
         mockFetch(() => ({ status, body: { error: { message: "later" } } }));
-        const v = await connector.verify(creds);
+        const v = await withoutWaiting(() => connector.verify(creds));
         expect(v).toMatchObject({ ok: false, reason: "unavailable" });
         expect(v.error).toContain(`it returned ${status}`);
         expect(v.error).not.toMatch(/reject|lacks|cannot read/i);
@@ -414,7 +426,7 @@ describe("what a failed verify says about the credential", () => {
       vi.stubGlobal("fetch", async () => {
         throw new TypeError("fetch failed");
       });
-      expect(await connector.verify(creds)).toMatchObject({ ok: false, reason: "unavailable" });
+      expect(await withoutWaiting(() => connector.verify(creds))).toMatchObject({ ok: false, reason: "unavailable" });
       vi.stubGlobal("fetch", async () => new Response("<html>gateway</html>", { status: 200 }));
       expect(await connector.verify(creds)).toMatchObject({ ok: false, reason: "unavailable" });
     });
@@ -424,7 +436,7 @@ describe("what a failed verify says about the credential", () => {
       try {
         vi.stubGlobal("fetch", () => new Promise(() => undefined));
         const pending = connector.verify(creds);
-        await vi.advanceTimersByTimeAsync(31_000);
+        await vi.advanceTimersByTimeAsync(62_000);
         expect(await pending).toMatchObject({ ok: false, reason: "unavailable" });
       } finally {
         vi.useRealTimers();
@@ -518,6 +530,69 @@ describe("cloudflare account connector", () => {
     expect(r.facts.zones![0]!.customRuleExpressions).toEqual([]);
     expect(r.facts.accessHostnames).toEqual(["admin.example.com/path"]);
     expect(r.errors).toEqual([]);
+  });
+
+  it("does not count rules that only log or skip as rate limiting or protection", async () => {
+    const collect = async (rateLimit: string, custom: string[]) => {
+      mockFetch((url) => {
+        if (url.includes("/workers/")) return { body: { success: true, result: [] } };
+        if (url.includes("/api_gateway/labels/managed/cf-llm")) return { body: { success: true, result: { name: "cf-llm", mapped_resources: { operations: 1 } } } };
+        if (url.includes("/api_gateway/operations")) return { body: { success: true, result: [{ method: "POST", host: "app.example.com", endpoint: "/api/chat", labels: ["cf-llm"] }] } };
+        if (url.includes("/http_ratelimit/")) return { body: { success: true, result: { rules: [{ action: rateLimit, expression: 'http.request.uri.path eq "/api/chat"', enabled: true }] } } };
+        if (url.includes("/http_request_firewall_custom/")) return { body: { success: true, result: { rules: custom.map((action) => ({ action, expression: "true", enabled: true })) } } };
+        if (url.includes("/bot_management")) return { body: { success: true, result: { fight_mode: false } } };
+        if (url.includes("/zones?")) return { body: { success: true, result: [{ id: "z1", name: "example.com" }] } };
+        if (url.includes("/access/apps")) return { body: { success: true, result: [] } };
+        return undefined;
+      });
+      const results = runChecks("cloudflare-account", (await cloudflareAccountConnector.collect({ secret: "cf-token-value", accountId: "acct" }, NOW)).facts);
+      return (id: string) => results.find((x) => x.id === id)!;
+    };
+
+    const idle = await collect("log", ["skip", "log"]);
+    expect(idle("ZONE-001")).toMatchObject({ status: "fail", summary: "1 LLM endpoint is not matched by a rate limiting rule that blocks or challenges.", observed: ["0 of 1 labelled LLM endpoint matched by a rate limiting rule that blocks or challenges"] });
+    expect(idle("ZONE-002")).toMatchObject({ status: "fail", summary: "1 zone with LLM endpoints has neither bot protection nor a custom rule that blocks or challenges." });
+
+    for (const action of ["block", "challenge", "js_challenge", "managed_challenge"]) {
+      const enforcing = await collect(action, ["skip", action]);
+      expect(enforcing("ZONE-001"), action).toMatchObject({ status: "pass", summary: "Every labelled LLM endpoint is matched by a rate limiting rule that blocks or challenges." });
+      expect(enforcing("ZONE-002").status, action).toBe("pass");
+    }
+  });
+
+  it("reads every page of the operations list, up to the 10,000 a zone can save, and records a list it could not read in full", async () => {
+    const collect = async (pages: number, refused?: number) => {
+      const calls = mockFetch((url) => {
+        if (url.includes("/workers/")) return { body: { success: true, result: [] } };
+        if (url.includes("/api_gateway/labels/managed/cf-llm")) return { body: { success: true, result: { name: "cf-llm", mapped_resources: { operations: 1 } } } };
+        if (url.includes("/api_gateway/operations")) {
+          const page = Number(new URL(url).searchParams.get("page") ?? 1);
+          if (page === refused) return { status: 403, body: { errors: [{ message: "forbidden" }] } };
+          // The labelled operation is the last one of the list.
+          return { body: { success: true, result: [{ method: "POST", host: "app.example.com", endpoint: `/api/${page}`, labels: page === pages ? ["cf-llm"] : [] }], result_info: { page, per_page: 50, total_pages: pages } } };
+        }
+        if (url.includes("/rulesets/")) return { status: 404, body: { errors: [{ message: "not found" }] } };
+        if (url.includes("/bot_management")) return { body: { success: true, result: { fight_mode: false } } };
+        if (url.includes("/zones?")) return { body: { success: true, result: [{ id: "z1", name: "example.com" }] } };
+        if (url.includes("/access/apps")) return { body: { success: true, result: [] } };
+        return undefined;
+      });
+      const r = await cloudflareAccountConnector.collect({ secret: "cf-token-value", accountId: "acct" }, NOW);
+      return { ...r, asked: calls.filter((c) => c.url.includes("/api_gateway/operations")) };
+    };
+
+    for (const pages of [3, 200]) {
+      const whole = await collect(pages);
+      expect(whole.facts.zones![0]!.llmOperations).toEqual([{ method: "POST", host: "app.example.com", endpoint: `/api/${pages}` }]);
+      expect(whole.asked).toHaveLength(pages);
+      expect(whole.asked[0]!.url).toContain("page=1&per_page=50");
+      expect(whole.errors).toEqual([]);
+    }
+
+    for (const part of [await collect(3, 2), await collect(201)]) {
+      expect(part.facts.zones![0]!.llmOperations).toBeUndefined();
+      expect(part.errors.map((e) => e.endpoint)).toEqual(["GET /zones/z1/api_gateway/operations"]);
+    }
   });
 
   it("leaves the LLM endpoint count unread when the label request fails, and never sends an unsupported parameter", async () => {
