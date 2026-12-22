@@ -13,9 +13,9 @@ export interface VerifyResult {
   permissions: string[];
   /**
    * Set when ok is false. "refused": asking again with the same input will not help. Either the provider answered that
-   * this credential will not do, or the Cloudflare account ID is missing, in which case nothing was sent; `error` says
-   * what to change. "unavailable": the provider did not give a usable answer (no response, 429, 5xx), which says nothing
-   * about the credential.
+   * this credential will not do, or nothing was sent because the Cloudflare account ID is missing or the credential
+   * cannot be put in a request; `error` says what to change. "unavailable": the provider did not give a usable answer
+   * (no response, 429, 5xx), which says nothing about the credential.
    */
   reason?: "refused" | "unavailable";
   /** Hint shown when ok is false. Never includes the secret. */
@@ -82,6 +82,13 @@ export class ProviderHttpError extends Error {
   }
 }
 
+/** The credential has a character that no request header can carry, so nothing was sent. */
+export class UnsendableCredentialError extends TypeError {
+  constructor() {
+    super("The credential has a character that cannot be sent in a request header. Copy it again, as one line.");
+  }
+}
+
 /** Client errors that say "not now" instead of "not with this credential". */
 const TRY_LATER = new Set([408, 425, 429]);
 
@@ -91,6 +98,7 @@ const TRY_LATER = new Set([408, 425, 429]);
  * `refusedHint` gives the advice for a refusal with that status; without one, the status is reported.
  */
 export function verifyFailure(providerName: string, err: unknown, refusedHint: (status: number) => string | undefined): VerifyResult {
+  if (err instanceof UnsendableCredentialError) return { ok: false, permissions: [], reason: "refused", error: err.message };
   const status = err instanceof ProviderHttpError ? err.status : 0;
   if (status >= 400 && status < 500 && !TRY_LATER.has(status))
     return { ok: false, permissions: [], reason: "refused", error: refusedHint(status) ?? `${providerName} returned ${status}.` };
@@ -182,6 +190,21 @@ const RETRY_DELAYS_MS = [1_000, 2_000];
 /** A provider that asks for a longer wait than this is not waited for. */
 const MAX_RETRY_AFTER_MS = 30_000;
 
+/**
+ * The time one collection may spend on sending requests again, waits and repeated tries together. Without it the run
+ * grows with every request that fails. Once used up, a failure is reported as it is.
+ */
+export const RETRY_BUDGET_MS = 30_000;
+
+/** What is left of RETRY_BUDGET_MS. Each collection makes its own and passes it to all of its requests. */
+export interface RetryBudget {
+  leftMs: number;
+}
+
+export function retryBudget(): RetryBudget {
+  return { leftMs: RETRY_BUDGET_MS };
+}
+
 /** Retry-After, given in seconds or as an HTTP date. */
 function retryAfterMs(value: string | null): number | undefined {
   if (!value) return undefined;
@@ -220,9 +243,11 @@ function pause(ms: number, signal?: AbortSignal | null): Promise<void> {
 /**
  * fetch wrapper: JSON in/out, allow-listed and read-only, never logs headers, maps non-2xx to ProviderHttpError with redacted text.
  * The response and its body must both arrive within `timeoutMs`. A rate limit, a server error, a broken connection or
- * a timeout is tried again after a short wait (see retryDelay); what still fails is an unreadable endpoint like any other.
+ * a timeout is tried again after a short wait (see retryDelay), within `init.budget` when one is given; what still fails
+ * is an unreadable endpoint like any other.
  */
-export async function getJson<T>(url: string, headers: Record<string, string>, init?: RequestInit, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
+export async function getJson<T>(url: string, headers: Record<string, string>, init?: RequestInit & { budget?: RetryBudget }, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
+  const { budget, ...options } = init ?? {};
   const method = (init?.method ?? "GET").toUpperCase();
   assertReadOnly(url, method);
   if (method === "POST") {
@@ -237,7 +262,7 @@ export async function getJson<T>(url: string, headers: Record<string, string>, i
   try {
     new Headers(headers);
   } catch {
-    throw new TypeError("The credential has a character that cannot be sent in a request header.");
+    throw new UnsendableCredentialError();
   }
   const send = async (): Promise<T> => {
     const controller = new AbortController();
@@ -253,7 +278,7 @@ export async function getJson<T>(url: string, headers: Record<string, string>, i
     if (init?.signal?.aborted) controller.abort(init.signal.reason);
     else init?.signal?.addEventListener("abort", () => controller.abort(init.signal?.reason), { once: true });
     const request = async (): Promise<T> => {
-      const res = await fetch(url, { ...init, method, signal: controller.signal, redirect: "manual", headers: { accept: "application/json", ...headers, ...(init?.headers as Record<string, string> | undefined) } });
+      const res = await fetch(url, { ...options, method, signal: controller.signal, redirect: "manual", headers: { accept: "application/json", ...headers, ...(init?.headers as Record<string, string> | undefined) } });
       if (!res.ok) {
         let msg = res.statusText;
         try {
@@ -272,12 +297,21 @@ export async function getJson<T>(url: string, headers: Record<string, string>, i
       clearTimeout(timer);
     }
   };
-  for (let attempt = 0; ; attempt++) {
+  const sendAgain = async (): Promise<T> => {
+    const started = Date.now();
     try {
       return await send();
+    } finally {
+      if (budget) budget.leftMs -= Date.now() - started;
+    }
+  };
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await (attempt === 0 ? send() : sendAgain());
     } catch (e) {
       const wait = init?.signal?.aborted ? undefined : retryDelay(e, attempt);
-      if (wait === undefined) throw e;
+      if (wait === undefined || (budget && wait > budget.leftMs)) throw e;
+      if (budget) budget.leftMs -= wait;
       await pause(wait, init?.signal);
       if (init?.signal?.aborted) throw e;
     }
@@ -294,10 +328,10 @@ export function incompleteList(what: string): Error {
  * stopping early would evaluate rules on part of the account. Stops at the last page. If more pages remain after
  * `maxPages`, or a page comes back empty before the last, it throws instead of returning part of the list.
  */
-export async function cloudflareListAll<T>(url: string, headers: Record<string, string>, perPage = 50, maxPages = 20): Promise<T[]> {
+export async function cloudflareListAll<T>(url: string, headers: Record<string, string>, perPage = 50, maxPages = 20, budget?: RetryBudget): Promise<T[]> {
   const out: T[] = [];
   for (let page = 1; page <= maxPages; page++) {
-    const res = await getJson<{ result?: T[]; result_info?: { total_pages?: number; total_count?: number } }>(`${url}${url.includes("?") ? "&" : "?"}page=${page}&per_page=${perPage}`, headers);
+    const res = await getJson<{ result?: T[]; result_info?: { total_pages?: number; total_count?: number } }>(`${url}${url.includes("?") ? "&" : "?"}page=${page}&per_page=${perPage}`, headers, { budget });
     const items = res.result ?? [];
     out.push(...items);
     const info = res.result_info;

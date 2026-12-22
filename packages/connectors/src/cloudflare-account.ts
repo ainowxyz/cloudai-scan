@@ -1,5 +1,5 @@
 import type { CloudflareAccountFacts, WorkerFact, ZoneFact } from "@cloudaisecurity/checks";
-import { cloudflareListAll, getJson, ProviderHttpError, type CollectResult, type Connector, type Credentials, type VerifyResult, verifyFailure } from "./types.js";
+import { cloudflareListAll, getJson, ProviderHttpError, retryBudget, type CollectResult, type Connector, type Credentials, type VerifyResult, verifyFailure } from "./types.js";
 
 const API = "https://api.cloudflare.com/client/v4";
 type CfList<T> = { success: boolean; result: T[]; result_info?: { total_count?: number; total_pages?: number } };
@@ -42,6 +42,7 @@ export const cloudflareAccountConnector: Connector<"cloudflare-account"> = {
     const acct = creds.accountId!;
     const errors: CollectResult<"cloudflare-account">["errors"] = [];
     const endpoints: string[] = [];
+    const budget = retryBudget();
     const attempt = async <T>(endpoint: string, fn: () => Promise<T>): Promise<T | undefined> => {
       endpoints.push(endpoint);
       try {
@@ -53,8 +54,8 @@ export const cloudflareAccountConnector: Connector<"cloudflare-account"> = {
     };
 
     // Workers
-    const scripts = (await attempt("GET /workers/scripts", () => getJson<CfList<any>>(`${API}/accounts/${acct}/workers/scripts`, headers)))?.result;
-    const domains = (await attempt("GET /workers/domains", () => getJson<CfList<any>>(`${API}/accounts/${acct}/workers/domains`, headers)))?.result;
+    const scripts = (await attempt("GET /workers/scripts", () => getJson<CfList<any>>(`${API}/accounts/${acct}/workers/scripts`, headers, { budget })))?.result;
+    const domains = (await attempt("GET /workers/domains", () => getJson<CfList<any>>(`${API}/accounts/${acct}/workers/domains`, headers, { budget })))?.result;
     // Set when any request that lists routes or custom domains fails: a Worker's hostnames may then be incomplete.
     let hostnamesUnread = domains === undefined;
     let workers: WorkerFact[] | undefined;
@@ -63,8 +64,8 @@ export const cloudflareAccountConnector: Connector<"cloudflare-account"> = {
       // Every Worker is listed. Settings are read for the first MAX_WORKERS; the rest stay in the list, marked unread.
       for (const [i, s] of scripts.entries()) {
         const read = i < MAX_WORKERS;
-        const settings = read ? await attempt(`GET /workers/scripts/${s.id}/settings`, () => getJson<CfOne<any>>(`${API}/accounts/${acct}/workers/scripts/${s.id}/settings`, headers)) : undefined;
-        const subdomain = read ? await attempt(`GET /workers/scripts/${s.id}/subdomain`, () => getJson<CfOne<{ enabled: boolean }>>(`${API}/accounts/${acct}/workers/scripts/${s.id}/subdomain`, headers)) : undefined;
+        const settings = read ? await attempt(`GET /workers/scripts/${s.id}/settings`, () => getJson<CfOne<any>>(`${API}/accounts/${acct}/workers/scripts/${s.id}/settings`, headers, { budget })) : undefined;
+        const subdomain = read ? await attempt(`GET /workers/scripts/${s.id}/subdomain`, () => getJson<CfOne<{ enabled: boolean }>>(`${API}/accounts/${acct}/workers/scripts/${s.id}/subdomain`, headers, { budget })) : undefined;
         const bindings: { type: string; name: string }[] = (settings?.result?.bindings ?? []).map((b: any) => ({ type: String(b.type), name: String(b.name ?? b.binding ?? "") }));
         workers.push({
           name: s.id,
@@ -84,7 +85,7 @@ export const cloudflareAccountConnector: Connector<"cloudflare-account"> = {
     }
 
     // Zones
-    const zonesRaw = await attempt("GET /zones", () => cloudflareListAll<any>(`${API}/zones?account.id=${acct}`, headers));
+    const zonesRaw = await attempt("GET /zones", () => cloudflareListAll<any>(`${API}/zones?account.id=${acct}`, headers, 50, 20, budget));
     let zones: ZoneFact[] | undefined;
     const hasLlmLabel = (o: any): boolean => {
       const labels: unknown[] = [...(Array.isArray(o.labels) ? o.labels : []), ...(Array.isArray(o.features?.label?.labels) ? o.features.label.labels : [])];
@@ -93,7 +94,7 @@ export const cloudflareAccountConnector: Connector<"cloudflare-account"> = {
     if (zonesRaw) {
       zones = [];
       for (const z of zonesRaw) {
-        const routes = (await attempt(`GET /zones/${z.id}/workers/routes`, () => getJson<CfList<any>>(`${API}/zones/${z.id}/workers/routes`, headers)))?.result;
+        const routes = (await attempt(`GET /zones/${z.id}/workers/routes`, () => getJson<CfList<any>>(`${API}/zones/${z.id}/workers/routes`, headers, { budget })))?.result;
         if (routes === undefined) hostnamesUnread = true;
         for (const r of routes ?? []) {
           const w = workers?.find((x) => x.name === r.script);
@@ -101,7 +102,7 @@ export const cloudflareAccountConnector: Connector<"cloudflare-account"> = {
         }
         // Cloudflare's own count of operations carrying the cf-llm managed label. No readable label, no claim.
         const label = await attempt(`GET /zones/${z.id}/api_gateway/labels/managed/cf-llm`, () =>
-          getJson<CfOne<{ mapped_resources?: { operations?: number; operation?: number } }>>(`${API}/zones/${z.id}/api_gateway/labels/managed/cf-llm?with_mapped_resource_counts=true`, headers),
+          getJson<CfOne<{ mapped_resources?: { operations?: number; operation?: number } }>>(`${API}/zones/${z.id}/api_gateway/labels/managed/cf-llm?with_mapped_resource_counts=true`, headers, { budget }),
         );
         // Cloudflare's reference shows `operations`; a live account was sent `operation` (2026-12-12).
         const mapped = label?.result?.mapped_resources;
@@ -112,14 +113,14 @@ export const cloudflareAccountConnector: Connector<"cloudflare-account"> = {
         if (llmOperationCount && llmOperationCount > 0) {
           // The operations list does not document a label field. If it carries one, use it; otherwise the list stays unread.
           // Every page, 50 at most each: an Enterprise zone can save 10,000 operations. A list not read in full is an error.
-          const ops = await attempt(`GET /zones/${z.id}/api_gateway/operations`, () => cloudflareListAll<any>(`${API}/zones/${z.id}/api_gateway/operations`, headers, 50, 200));
+          const ops = await attempt(`GET /zones/${z.id}/api_gateway/operations`, () => cloudflareListAll<any>(`${API}/zones/${z.id}/api_gateway/operations`, headers, 50, 200, budget));
           const labelled = (ops ?? []).filter(hasLlmLabel).map((o: any) => ({ method: String(o.method), host: String(o.host), endpoint: String(o.endpoint) }));
           if (labelled.length === llmOperationCount) llmOperations = labelled;
         }
         // A 404 on a ruleset entrypoint means "no rules yet", which is readable and empty.
         const ruleset = async (phase: string): Promise<string[] | undefined> => {
           const before = errors.length;
-          const res = await attempt(`GET /zones/${z.id}/rulesets/phases/${phase}/entrypoint`, () => getJson<CfOne<{ rules?: { action?: string; expression: string; enabled?: boolean }[] }>>(`${API}/zones/${z.id}/rulesets/phases/${phase}/entrypoint`, headers));
+          const res = await attempt(`GET /zones/${z.id}/rulesets/phases/${phase}/entrypoint`, () => getJson<CfOne<{ rules?: { action?: string; expression: string; enabled?: boolean }[] }>>(`${API}/zones/${z.id}/rulesets/phases/${phase}/entrypoint`, headers, { budget }));
           if (res) return (res.result.rules ?? []).filter((r) => r.enabled !== false && ENFORCING_ACTIONS.has(String(r.action))).map((r) => r.expression);
           if (errors[before]?.status === 404) {
             errors.splice(before, 1);
@@ -129,7 +130,7 @@ export const cloudflareAccountConnector: Connector<"cloudflare-account"> = {
         };
         const rlExpressions = await ruleset("http_ratelimit");
         const crExpressions = await ruleset("http_request_firewall_custom");
-        const bfm = await attempt(`GET /zones/${z.id}/bot_management`, () => getJson<CfOne<{ fight_mode?: boolean; sbfm_definitely_automated?: string }>>(`${API}/zones/${z.id}/bot_management`, headers));
+        const bfm = await attempt(`GET /zones/${z.id}/bot_management`, () => getJson<CfOne<{ fight_mode?: boolean; sbfm_definitely_automated?: string }>>(`${API}/zones/${z.id}/bot_management`, headers, { budget }));
         zones.push({
           id: z.id,
           name: z.name,
@@ -148,7 +149,7 @@ export const cloudflareAccountConnector: Connector<"cloudflare-account"> = {
     if (hostnamesUnread) for (const w of workers ?? []) w.hostnamesReadable = false;
 
     // Access applications
-    const apps = await attempt("GET /access/apps", () => cloudflareListAll<any>(`${API}/accounts/${acct}/access/apps`, headers, 100));
+    const apps = await attempt("GET /access/apps", () => cloudflareListAll<any>(`${API}/accounts/${acct}/access/apps`, headers, 100, 20, budget));
     // Kept with their paths: an application for host/admin/* does not protect the rest of the host.
     const accessHostnames = apps ? apps.flatMap((a: any) => [a.domain, ...(a.self_hosted_domains ?? [])].filter(Boolean).map((d: unknown) => String(d))) : undefined;
 
