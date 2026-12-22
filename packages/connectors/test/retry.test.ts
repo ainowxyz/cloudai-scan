@@ -9,6 +9,8 @@ import {
   type Credentials,
   getJson,
   openaiConnector,
+  retryBudget,
+  UnsendableCredentialError,
 } from "../src/index.js";
 
 const NOW = new Date("2026-11-03T00:00:00Z");
@@ -114,12 +116,52 @@ describe("a request that fails for a passing reason", () => {
     expect(sent).toBe(0);
   });
 
+  // `init.headers` go over the `headers` argument, so a key can arrive that way too.
+  it("is not sent at all when a key in init.headers cannot go in a header", async () => {
+    let sent = 0;
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      sent++;
+      new Headers(init.headers);
+      return ok();
+    });
+    const err = await settle(getJson(URL_USERS, {}, { headers: { authorization: "Bearer sk-admin-line\nbreak" } }));
+    expect(err).toBeInstanceOf(UnsendableCredentialError);
+    expect((err as Error).message).not.toContain("sk-admin");
+    expect(sent).toBe(0);
+  });
+
+  it.each([
+    ["authorization", "Bearer plain-token-value"],
+    ["Authorization", "Bearer plain-token-value"],
+    ["x-api-key", "plain-token-value"],
+  ])("takes a key given in init.headers as %s out of the provider's message", async (name, value) => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: { message: "unknown key plain-token-value" } }), { status: 401 }));
+    const err = await settle(getJson(URL_USERS, {}, { headers: { [name]: value } }));
+    expect(err).toMatchObject({ status: 401, message: "unknown key [redacted]" });
+  });
+
   it("is refused, not called unavailable, when a credential check cannot send the key", async () => {
     const sent = answerInTurn();
     const result = await settle(openaiConnector.verify({ secret: "sk-admin-line\nbreak" }));
     expect(result).toMatchObject({ ok: false, reason: "refused", error: expect.stringContaining("cannot be sent") });
     expect(JSON.stringify(result)).not.toContain("sk-admin");
     expect(sent).toEqual([]);
+  });
+
+  it("gives a repeat only what is left of the time for sending again, and reports the failure before it", async () => {
+    const sent = answerInTurn(failed(429, { "retry-after": "20" }), "hang");
+    const budget = retryBudget();
+    expect(await settle(getJson(URL_USERS, {}, { budget }))).toMatchObject({ status: 429, message: "status 429" });
+    expect(sent).toEqual([0, 20]);
+    expect(Date.now() - NOW.getTime()).toBe(30_000);
+    expect(budget.leftMs).toBe(0);
+  });
+
+  it("does not wait when the wait would leave no time to send again", async () => {
+    const sent = answerInTurn(failed(429, { "retry-after": "30" }), "hang");
+    expect(await settle(getJson(URL_USERS, {}, { budget: retryBudget() }))).toMatchObject({ status: 429 });
+    expect(Date.now() - NOW.getTime()).toBe(0);
+    expect(sent).toEqual([0]);
   });
 
   it("stops waiting when the caller cancels", async () => {
@@ -152,13 +194,14 @@ describe("a whole collection against a provider that keeps failing", () => {
   const list = (data: unknown[]) => new Response(JSON.stringify({ data, has_more: false }), { status: 200 });
   const projects = (count: number) => list(Array.from({ length: count }, (_, i) => ({ id: `proj_${i}`, name: `p${i}`, status: "active" })));
 
-  it("adds no more than one extra try when nothing answers", async () => {
+  it("adds no more than the time for sending again when nothing answers", async () => {
     vi.stubGlobal("fetch", () => new Promise<Response>(() => {}));
     const r = await settle(openaiConnector.collect({ secret: "sk-admin-test" }, NOW));
     if (r instanceof Error) throw r;
     expect(r.errors).toHaveLength(8);
-    // Eight requests of 30 seconds each, and the first of them sent a second time after 1 second.
-    expect(seconds()).toBe(271);
+    // Eight requests of 30 seconds each, and 30 seconds to send the first of them again: 1 of waiting, 29 for the repeat.
+    expect(seconds()).toBe(270);
+    expect(r.errors[0]).toMatchObject({ status: 0, message: "No complete response within 30 seconds." });
   });
 
   it.each([

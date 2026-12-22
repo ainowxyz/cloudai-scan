@@ -192,7 +192,8 @@ const MAX_RETRY_AFTER_MS = 30_000;
 
 /**
  * The time one collection may spend on sending requests again, waits and repeated tries together. Without it the run
- * grows with every request that fails. Once used up, a failure is reported as it is.
+ * grows with every request that fails. A repeat gets only what is left of it. Once used up, a failure is reported as
+ * it is.
  */
 export const RETRY_BUDGET_MS = 30_000;
 
@@ -255,30 +256,33 @@ export async function getJson<T>(url: string, headers: Record<string, string>, i
     if (host === "login.microsoftonline.com") assertAzureTokenOnly(init?.body);
     else assertQueryOnly(init?.body);
   }
-  const secret = (headers.authorization ?? headers["x-api-key"] ?? "").replace(/^Bearer\s+/i, "");
-  const endpoint = redact(url.split("?")[0]!, secret);
+  // Exactly what is sent: `init.headers` go over `headers`. The check below and the redaction both read this.
+  const sent: Record<string, string> = { accept: "application/json", ...headers, ...(init?.headers as Record<string, string> | undefined) };
   // A credential that cannot go in a header is not a broken connection, so it fails here, once. The runtime's own
   // message can repeat the whole value, so it is not passed on.
+  let checked: Headers;
   try {
-    new Headers(headers);
+    checked = new Headers(sent);
   } catch {
     throw new UnsendableCredentialError();
   }
-  const send = async (): Promise<T> => {
+  const secret = (checked.get("authorization") ?? checked.get("x-api-key") ?? "").replace(/^Bearer\s+/i, "");
+  const endpoint = redact(url.split("?")[0]!, secret);
+  const send = async (limitMs: number): Promise<T> => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     // The race settles even when fetch or the body ignores the abort signal.
     const deadline = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         controller.abort();
-        reject(new ProviderHttpError(endpoint, 0, `No complete response within ${timeoutMs / 1000} seconds.`));
-      }, timeoutMs);
+        reject(new ProviderHttpError(endpoint, 0, `No complete response within ${limitMs / 1000} seconds.`));
+      }, limitMs);
     });
     // The caller's signal still cancels, whether it was aborted before this call or later.
     if (init?.signal?.aborted) controller.abort(init.signal.reason);
     else init?.signal?.addEventListener("abort", () => controller.abort(init.signal?.reason), { once: true });
     const request = async (): Promise<T> => {
-      const res = await fetch(url, { ...options, method, signal: controller.signal, redirect: "manual", headers: { accept: "application/json", ...headers, ...(init?.headers as Record<string, string> | undefined) } });
+      const res = await fetch(url, { ...options, method, signal: controller.signal, redirect: "manual", headers: sent });
       if (!res.ok) {
         let msg = res.statusText;
         try {
@@ -297,23 +301,31 @@ export async function getJson<T>(url: string, headers: Record<string, string>, i
       clearTimeout(timer);
     }
   };
-  const sendAgain = async (): Promise<T> => {
+  // A repeat gets no longer than what is left of the budget. When that cuts it off, the failure before it is reported:
+  // the shortened try says nothing about the provider.
+  const sendAgain = async (earlier: unknown): Promise<T> => {
+    const limitMs = budget ? Math.min(timeoutMs, budget.leftMs) : timeoutMs;
     const started = Date.now();
     try {
-      return await send();
+      return await send(limitMs);
+    } catch (e) {
+      throw limitMs < timeoutMs && e instanceof ProviderHttpError && e.status === 0 ? earlier : e;
     } finally {
       if (budget) budget.leftMs -= Date.now() - started;
     }
   };
+  let earlier: unknown;
   for (let attempt = 0; ; attempt++) {
     try {
-      return await (attempt === 0 ? send() : sendAgain());
+      return await (attempt === 0 ? send(timeoutMs) : sendAgain(earlier));
     } catch (e) {
       const wait = init?.signal?.aborted ? undefined : retryDelay(e, attempt);
-      if (wait === undefined || (budget && wait > budget.leftMs)) throw e;
+      // A wait that would use all that is left leaves no time to send the request, so it is not started.
+      if (wait === undefined || (budget && wait >= budget.leftMs)) throw e;
       if (budget) budget.leftMs -= wait;
       await pause(wait, init?.signal);
       if (init?.signal?.aborted) throw e;
+      earlier = e;
     }
   }
 }
