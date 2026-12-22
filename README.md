@@ -80,7 +80,7 @@ The connectors can only send `GET` requests to `api.openai.com/v1/organization`,
 
 `--fail-on high|medium|low|none` sets the exit-code threshold; `--json` prints machine-readable output.
 
-Exit code 1 means a check failed at or above the threshold. Exit code 2 means the scan could not run, or `account` could settle no check for the AI Gateway or for the account inventory, for example because the token is invalid, expired or missing permissions. `--fail-on none` does not turn that into a success. For a token that only reads AI Gateway, add `--only-gateway`.
+Exit code 1 means a check failed at or above the threshold. It comes before exit code 2, so it does not say that both parts of an account were read; the output shows what was not. Exit code 2 means the scan could not run, or `account` could settle no check for the AI Gateway or for the account inventory, for example because the token is invalid, expired or missing permissions. `--fail-on none` does not turn that into a success. For a token that only reads AI Gateway, add `--only-gateway`.
 
 ## Why
 

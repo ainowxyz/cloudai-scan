@@ -19,7 +19,7 @@ Options:
 
 Exit codes:
   0  no failing check at or above --fail-on
-  1  a failing check at or above --fail-on
+  1  a failing check at or above --fail-on. This comes before 2, so another part may not have been read.
   2  the scan could not run, or in account mode no check could be settled for the AI Gateway or the account
      inventory (token rejected or missing permissions). --fail-on does not change this. For a token that only
      reads AI Gateway, add --only-gateway.
