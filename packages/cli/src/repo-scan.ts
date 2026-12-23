@@ -9,10 +9,42 @@ const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".wrangler",
 const MAX_FILES = 5000;
 const MAX_BYTES = 512 * 1024;
 
-const IMPORT_RE = /(?:^|\n)\s*(?:import\s+(?:[^'"]*?\s+from\s+)?|export\s+[^'"]*?\s+from\s+)['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)|^\s*(?:from|import)\s+([A-Za-z_][\w.]*)/gm;
+// The patterns below run over whole files, and a scan must not take longer than the files' size calls for: whatever a
+// failed match has read, a later one must not read again.
+/** Space that does not end a line. `\s` does, so a pattern tried at every line would reread the blank lines under each. */
+const IN_LINE = String.raw`[^\S\r\n\u2028\u2029]*`;
+/**
+ * What stands before the `from` of an import or export statement. It holds no quote, and it stops where the next such
+ * statement starts, so statements that never reach a `from` do not each read on to the end of the file.
+ */
+const CLAUSE = String.raw`(?:(?!^${IN_LINE}(?:import|export)\s)[^'"])*?\sfrom(?=\s)`;
+const IMPORT_RE = new RegExp(
+  [
+    // import … from "x", import "x", export … from "x"
+    String.raw`^${IN_LINE}(?:import(?=\s)(?:${CLAUSE})?|export(?=\s)${CLAUSE})\s*['"]([^'"]+)['"]`,
+    String.raw`require\(\s*['"]([^'"]+)['"]\s*\)`,
+    String.raw`(?<![.\w$])import\(\s*['"]([^'"]+)['"]\s*[,)]`,
+    // A name with no quotes, as in Go's `import openai "…"`.
+    String.raw`^${IN_LINE}(?:from|import)\s+([A-Za-z_][\w.]*)`,
+  ].join("|"),
+  "gm",
+);
+/**
+ * A Python import statement: the module after `from`, if any, and the names after `import`. A bracketed list holds only
+ * names, commas and space, so one that is never closed is given up at the next bracket, not at the end of the file.
+ */
+const PY_IMPORT_RE = /^[ \t\f\uFEFF]*(?:from[ \t]+([A-Za-z_][\w.]*)[ \t]+)?import\b[ \t]*(\([\w\s.,]*\)|[^\n;]+)/gm;
+const PY_NAME_RE = /^(?:\*|[A-Za-z_][\w.]*(?:\s+as\s+[A-Za-z_]\w*)?)$/;
+/**
+ * A Python comment or string. One pattern for both, read from left to right, so that a "#" in a string starts no
+ * comment and a quote in a comment starts no string. A string that is never closed runs as far as it could: to the end
+ * of the file when it has three quotes, else to the end of its line.
+ */
+const PY_COMMENT_OR_STRING_RE = /#[^\r\n]*|"""[^"\\]*(?:(?:\\[\s\S]|"(?!""))[^"\\]*)*(?:"""|\\?$)|'''[^'\\]*(?:(?:\\[\s\S]|'(?!''))[^'\\]*)*(?:'''|\\?$)|"[^"\\\r\n]*(?:\\(?:\r\n|[\s\S])[^"\\\r\n]*)*"?|'[^'\\\r\n]*(?:\\(?:\r\n|[\s\S])[^'\\\r\n]*)*'?/g;
 const HOST_RE = /https?:\/\/([a-z0-9.-]+\.[a-z]{2,})(?::\d+)?/gi;
 const AI_RUN_RE = /\b(?:env|ctx\.env|c\.env|this\.env)\.AI\.run\s*\(/;
 const GATEWAY_RE = /gateway\s*:\s*\{|gateway\.ai\.cloudflare\.com|cf-aig-|\/ai-gateway\/|gatewayId|createAI\(|aiGateway|AI_GATEWAY/i;
+const GATEWAY_BINDING_RE = /\.AI\.gateway\s*\(/i;
 const MCP_RE = /McpServer|McpAgent|@modelcontextprotocol|createMcpHandler|agents\/mcp|workers-mcp/;
 const ACCESS_RE = /cf-access-jwt-assertion|Cf-Access-Jwt-Assertion|cloudflareaccess\.com|OAuthProvider|workers-oauth-provider|requireAccess|access\.jwt|aud\s*:\s*env\.(ACCESS|POLICY)_AUD/i;
 
@@ -46,14 +78,36 @@ async function walk(root: string, out: string[], notScanned: string[]): Promise<
   }
 }
 
+/**
+ * The modules a Python file imports. Comments and the insides of strings are set aside first, so that an example in a
+ * docstring is not taken for an import, and only a whole, well-formed statement counts.
+ */
+function pythonImports(text: string): string[] {
+  const out: string[] = [];
+  const code = text.replace(PY_COMMENT_OR_STRING_RE, (found) => (found.startsWith("#") ? "" : '""')).replace(/\\\r?\n/g, " ");
+  for (const [, from, list] of code.matchAll(PY_IMPORT_RE)) {
+    const parts = list!.trim().replace(/^\(|\)$/g, "").split(",").map((p) => p.trim()).filter(Boolean);
+    if (!parts.every((p) => PY_NAME_RE.test(p))) continue;
+    const names = parts.map((p) => p.split(/\s+/)[0]!);
+    if (!from) out.push(...names);
+    // `google` is a namespace shared by many libraries, so the name imported from it says which one.
+    else out.push(from, ...(from === "google" ? names.map((n) => `google.${n}`) : []));
+  }
+  return out;
+}
+
 async function scanSource(root: string, file: string): Promise<RepoFileFact | null> {
   const s = await stat(file);
   if (s.size > MAX_BYTES) return null;
   const text = await readFile(file, "utf8");
   const imports = new Set<string>();
-  for (const m of text.matchAll(IMPORT_RE)) {
-    const spec = m[1] ?? m[2] ?? m[3];
-    if (spec) imports.add(spec);
+  if (file.endsWith(".py")) {
+    for (const name of pythonImports(text)) imports.add(name);
+  } else {
+    for (const m of text.matchAll(IMPORT_RE)) {
+      const spec = m[1] ?? m[2] ?? m[3] ?? m[4];
+      if (spec) imports.add(spec);
+    }
   }
   const hosts = new Set<string>();
   for (const m of text.matchAll(HOST_RE)) hosts.add(m[1]!.toLowerCase());
@@ -63,6 +117,7 @@ async function scanSource(root: string, file: string): Promise<RepoFileFact | nu
     hosts: [...hosts],
     hasAiRun: AI_RUN_RE.test(text),
     hasGatewayRef: GATEWAY_RE.test(text),
+    hasGatewayBinding: GATEWAY_BINDING_RE.test(text),
     hasMcpServer: MCP_RE.test(text),
     hasAccessCheck: ACCESS_RE.test(text),
   };

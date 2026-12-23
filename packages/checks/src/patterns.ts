@@ -32,8 +32,31 @@ export function isProviderHost(host: string): boolean {
 
 export const GATEWAY_HOSTS = ["gateway.ai.cloudflare.com", "/ai-gateway/", "ai-gateway"];
 
+/**
+ * The Vercel AI SDK's packages for one provider each, `@ai-sdk/<name>`. Named one by one: most other packages in that
+ * scope (UI hooks, MCP, telemetry, the gateway) call no provider, so a new provider is added here.
+ */
+const AI_SDK_PROVIDERS = [
+  "alibaba", "amazon-bedrock", "anthropic", "anthropic-aws", "assemblyai", "azure", "baseten", "black-forest-labs", "bytedance", "cartesia",
+  "cerebras", "cohere", "deepgram", "deepinfra", "deepseek", "elevenlabs", "fal", "fireworks", "fish-audio", "gladia", "gmicloud", "google",
+  "google-vertex", "groq", "heygen", "huggingface", "hume", "inworld", "klingai", "liquid", "lmnt", "luma", "meta", "minimax", "mistral",
+  "moonshotai", "openai", "parallel", "perplexity", "prodia", "quiverai", "replicate", "revai", "scaledown", "subquadratic", "tencent", "togetherai",
+  "topaz", "typesafe-ai", "vercel", "voyage", "xai", "zai",
+];
+
 /** SDK packages that call providers directly unless configured with a gateway base URL. */
-export const PROVIDER_SDKS = ["openai", "@anthropic-ai/sdk", "@google/generative-ai", "@google/genai", "@mistralai/mistralai", "cohere-ai", "groq-sdk", "@huggingface/inference", "together-ai"];
+export const PROVIDER_SDKS = ["openai", "@anthropic-ai/sdk", "@google/generative-ai", "@google/genai", "@mistralai/mistralai", "cohere-ai", "groq-sdk", "@huggingface/inference", "together-ai", ...AI_SDK_PROVIDERS.map((p) => `@ai-sdk/${p}`)];
+
+/** The same for Python modules. A separate list: in JavaScript some of these names are other packages (`groq` is Sanity's query language). */
+export const PYTHON_PROVIDER_SDKS = ["openai", "anthropic", "google.genai", "google.generativeai", "mistralai", "cohere", "groq", "together"];
+
+/** Whether an import in the file at `path` brings in a provider SDK. The path says which language the name is in. */
+export function importsProviderSdk(path: string, specifier: string): boolean {
+  // A Python submodule counts (`mistralai.client` holds the client), except one that only holds types.
+  if (path.endsWith(".py")) return !/\.types(\.|$)/.test(specifier) && PYTHON_PROVIDER_SDKS.some((m) => specifier === m || specifier.startsWith(`${m}.`));
+  // In JavaScript only the AI SDK counts by subpath (`@ai-sdk/google-vertex/anthropic`): elsewhere a subpath is mostly types and helpers.
+  return PROVIDER_SDKS.some((p) => specifier === p || (p.startsWith("@ai-sdk/") && specifier.startsWith(`${p}/`)));
+}
 
 export const MCP_PACKAGES = ["@modelcontextprotocol/sdk", "agents/mcp", "@cloudflare/mcp-agent", "workers-mcp"];
 
