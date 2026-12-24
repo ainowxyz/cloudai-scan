@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2026.12.9
 
 Rules version 2026.12.9. Results can change for AZO-001, AZO-003, BDK-002, BDK-003, BDK-004, BDK-006, WRK-004, ZONE-001, ZONE-002, REPO-002, REPO-005, OAI-002 to OAI-006, OAI-008, OAI-009 and OAI-011, and BDK-007 is new. (2026.12.2 added Azure OpenAI, AZO-001 to AZO-006, and AWS Bedrock, BDK-001 to BDK-006.)
 
