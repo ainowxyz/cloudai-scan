@@ -314,8 +314,9 @@ export interface AwsBedrockFacts {
   guardrailsUnreadableCount?: number;
   customModels?: { name: string; baseModelArn: string | null; hasKmsKey: boolean | null }[];
   customizationJobs?: { name: string; hasKmsKey: boolean | null; hasVpcConfig: boolean | null }[];
-  inferenceProfiles?: { id: string; type: string | null }[];
-  provisionedThroughputs?: { modelArn: string; status: string | null }[];
+  /** The account's own (application) inference profiles. `modelArns` are the models each one routes to. */
+  inferenceProfiles?: { id: string; type: string | null; name?: string | null; modelArns?: string[] }[];
+  provisionedThroughputs?: { modelArn: string; status: string | null; name?: string | null; foundationModelArn?: string | null }[];
   collectedAt: string;
 }
 

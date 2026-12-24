@@ -1,5 +1,5 @@
 import type { AIGatewayFacts, CheckDefinition } from "./types.js";
-import { agree, notApplicable, notReadable, num, pluralise, ofTotal } from "./util.js";
+import { agree, counted, groupByLine, notApplicable, notReadable, num, pluralise, publicModelName, ofTotal } from "./util.js";
 
 const API_DOCS = "https://developers.cloudflare.com/api/resources/ai_gateway/methods/get/";
 const LIST = "GET /accounts/{account_id}/ai-gateway/gateways";
@@ -162,13 +162,14 @@ export const aiGatewayChecks: CheckDefinition<AIGatewayFacts>[] = [
     evaluate: (f) => {
       if (f.usage30d === undefined) return notReadable("AI Gateway analytics could not be read with this API token.");
       const providers = [...new Set(f.usage30d.map((u) => u.provider))];
-      const pairs = [...new Set(f.usage30d.map((u) => `${u.provider}/${u.model}`))];
-      if (pairs.length === 0) return { status: "pass", summary: "No traffic went through AI Gateway in the last 30 days.", evidence: [], observed: ["No gateway traffic in the last 30 days"] };
+      // Full "provider/model" to what is published for it.
+      const pairs = new Map(f.usage30d.map((u) => [`${u.provider}/${u.model}`, `${u.provider}/${publicModelName(u.model)}`]));
+      if (pairs.size === 0) return { status: "pass", summary: "No traffic went through AI Gateway in the last 30 days.", evidence: [], observed: ["No gateway traffic in the last 30 days"] };
       return {
         status: "pass",
-        summary: `${pluralise(providers.length, "provider")} and ${pluralise(pairs.length, "model")} seen in gateway traffic in the last 30 days.`,
-        evidence: [],
-        observed: [`Providers in gateway traffic, last 30 days: ${providers.join(", ")}`, `Models in gateway traffic, last 30 days: ${pairs.slice(0, 25).join(", ")}`],
+        summary: `${pluralise(providers.length, "provider")} and ${pluralise(pairs.size, "model")} seen in gateway traffic in the last 30 days.`,
+        evidence: [...pairs].filter(([full, name]) => full !== name).map(([full]) => full).slice(0, 50),
+        observed: [`Providers in gateway traffic, last 30 days: ${providers.join(", ")}`, `Models in gateway traffic, last 30 days: ${groupByLine([...pairs.values()], (name) => name).map(([name, of]) => counted(name, of.length)).slice(0, 25).join(", ")}`],
       };
     },
   },

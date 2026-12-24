@@ -19,7 +19,7 @@ const passingFacts: AwsBedrockFacts = {
   ],
   customModels: [{ name: "acme-ft-1", baseModelArn: "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude", hasKmsKey: true }],
   customizationJobs: [{ name: "job-1", hasKmsKey: true, hasVpcConfig: true }],
-  inferenceProfiles: [{ id: "us.anthropic.claude-sonnet-4-5-v1:0", type: "SYSTEM_DEFINED" }],
+  inferenceProfiles: [{ id: "ab12cd34ef56", type: "APPLICATION" }],
   provisionedThroughputs: [],
   collectedAt: "2026-12-21T00:00:00Z",
 };
@@ -70,6 +70,19 @@ describe("AWS Bedrock checks (BDK-001..BDK-006)", () => {
     expect(res.get("BDK-006")?.status).toBe("pass");
   });
 
+  // Facts saved before the list was narrowed to the account's own profiles also hold AWS's cross-region ones.
+  it("counts only application inference profiles, whatever the saved facts hold", () => {
+    const systemOnly = byId({ ...passingFacts, customModels: [], provisionedThroughputs: [], inferenceProfiles: [{ id: "us.anthropic.claude", type: "SYSTEM_DEFINED" }] });
+    expect(systemOnly.get("BDK-006")?.status).toBe("not_applicable");
+    const mixed = byId({
+      ...passingFacts,
+      customModels: [],
+      provisionedThroughputs: [],
+      inferenceProfiles: [{ id: "us.anthropic.claude", type: "SYSTEM_DEFINED" }, { id: "ab12cd34ef56", type: "APPLICATION" }],
+    });
+    expect(mixed.get("BDK-006")?.summary).toContain("1 Bedrock model resource");
+  });
+
   it("reports unverifiable when endpoints fail, guardrail details fail, or BDK-006 has partial empty reads", () => {
     const res = byId({ region: "us-east-1", collectedAt: "2026-12-21T00:00:00Z" });
     for (const id of ["BDK-001", "BDK-002", "BDK-003", "BDK-004", "BDK-005", "BDK-006"]) {
@@ -116,5 +129,59 @@ describe("AWS Bedrock checks (BDK-001..BDK-006)", () => {
     expect(res.get("BDK-004")?.status).toBe("not_applicable");
     expect(res.get("BDK-005")?.status).toBe("not_applicable");
     expect(res.get("BDK-006")?.status).toBe("not_applicable");
+  });
+
+  it("BDK-006 publishes counts and foundation model names, never the customer's names or ARNs", () => {
+    const fm = (region: string, id: string) => `arn:aws:bedrock:${region}::foundation-model/${id}`;
+    const own = "arn:aws:bedrock:us-east-1:123456789012:custom-model/amazon.titan-text-express-v1:0:8k/abc123";
+    const haiku = "anthropic.claude-3-haiku-20240307-v1:0";
+    const titan = "amazon.titan-text-express-v1:0:8k";
+    const res = byId({
+      region: "us-east-1",
+      inferenceProfiles: [
+        { id: "ab12", type: "APPLICATION", name: "contoso-claims", modelArns: [fm("us-east-1", haiku), fm("us-west-2", haiku)] },
+        { id: "cd34", type: "APPLICATION", name: "contoso-support", modelArns: [fm("us-east-1", haiku)] },
+      ],
+      provisionedThroughputs: [{ modelArn: own, status: "InService", name: "contoso-pt", foundationModelArn: fm("us-east-1", titan) }],
+      customModels: [
+        { name: "contoso-finetune", baseModelArn: fm("us-east-1", titan), hasKmsKey: true },
+        { name: "contoso-second-pass", baseModelArn: own, hasKmsKey: true },
+      ],
+      collectedAt: "2026-12-21T00:00:00Z",
+    }).get("BDK-006")!;
+
+    expect(JSON.stringify([res.summary, res.observed, res.table])).not.toMatch(/contoso|123456789012|arn:/);
+    expect(res.summary).toBe("5 Bedrock model resources found in us-east-1.");
+    expect(res.observed).toEqual([
+      `1 custom model on ${titan} in us-east-1`,
+      "1 custom model in us-east-1",
+      `1 provisioned throughput on ${titan} in us-east-1`,
+      `2 application inference profiles on ${haiku} in us-east-1`,
+    ]);
+    // Each row name is different: a page that lists them keys the rows by name.
+    expect(res.table).toEqual({
+      subject: "Resource",
+      columns: ["Count", "Region"],
+      rows: [
+        { name: `Custom model on ${titan}`, values: ["1", "us-east-1"] },
+        { name: "Custom model, foundation model not shown", values: ["1", "us-east-1"] },
+        { name: `Provisioned throughput on ${titan}`, values: ["1", "us-east-1"] },
+        { name: `Application inference profile on ${haiku}`, values: ["2", "us-east-1"] },
+      ],
+    });
+    for (const own_ of ["contoso-claims", "contoso-pt", "contoso-finetune", "123456789012"]) expect(res.evidence.join(" ")).toContain(own_);
+  });
+
+  it("BDK-006 keeps custom models when there are more resources than it lists", () => {
+    const res = byId({
+      region: "us-east-1",
+      inferenceProfiles: Array.from({ length: 60 }, (_, i) => ({ id: `p${i}`, type: "APPLICATION", name: `team-${i}` })),
+      provisionedThroughputs: [],
+      customModels: [{ name: "acme-ft", baseModelArn: null, hasKmsKey: true }],
+      collectedAt: "2026-12-21T00:00:00Z",
+    }).get("BDK-006")!;
+    expect(res.evidence).toHaveLength(50);
+    expect(res.evidence[0]).toContain("acme-ft");
+    expect(res.observed).toEqual(["1 custom model in us-east-1", "60 application inference profiles in us-east-1"]);
   });
 });

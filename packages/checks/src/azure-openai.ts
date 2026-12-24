@@ -1,5 +1,5 @@
 import type { AzureOpenAIFacts, CheckDefinition } from "./types.js";
-import { agree, notApplicable, notReadable, pluralise } from "./util.js";
+import { agree, counted, groupByLine, notApplicable, notReadable, pluralise, publicModelName } from "./util.js";
 
 const DOCS_ACCOUNTS = "https://learn.microsoft.com/en-us/rest/api/aiservices/accountmanagement/accounts/list";
 const DOCS_DEPLOYMENTS = "https://learn.microsoft.com/en-us/rest/api/aiservices/accountmanagement/deployments/list";
@@ -246,30 +246,43 @@ export const azureOpenAIChecks: CheckDefinition<AzureOpenAIFacts>[] = [
       if (f.accounts.length === 0) return notApplicable("No Azure OpenAI accounts found in scope.");
       const unreadable = f.accounts.filter((a) => a.deployments === undefined);
       if (unreadable.length === f.accounts.length) return notReadable("Deployments could not be read for any Azure OpenAI account.");
-      const rows: { name: string; values: (string | null)[] }[] = [];
-      const observed: string[] = [];
+      const deployments: { modelLabel: string; sku: string | null; location: string }[] = [];
+      const fineTuned: string[] = [];
       for (const account of f.accounts) {
         for (const d of account.deployments ?? []) {
-          const modelLabel = d.modelVersion ? `${d.modelName} (${d.modelVersion})` : d.modelName;
-          rows.push({ name: modelLabel, values: [d.skuName ?? null, account.location] });
-          observed.push(`${modelLabel} (${d.skuName ?? "unknown SKU"}, ${account.location})`);
+          const model = publicModelName(d.modelName);
+          if (model !== d.modelName) fineTuned.push(`${account.name}/${d.name}: ${d.modelName}`);
+          // A fine-tuned model's version is the customer's own numbering, so it is left out with the name.
+          const modelLabel = model === d.modelName && d.modelVersion ? `${model} (${d.modelVersion})` : model;
+          deployments.push({ modelLabel, sku: d.skuName ?? null, location: account.location });
         }
       }
-      if (rows.length === 0) {
+      if (deployments.length === 0) {
         if (unreadable.length > 0) return notReadable(`Deployments could not be read on ${pluralise(unreadable.length, "Azure OpenAI account")}.`);
         return notApplicable("No model deployments found on the connected Azure OpenAI accounts.");
       }
       const readableCount = f.accounts.length - unreadable.length;
       const partialNote = unreadable.length > 0 ? ` (${pluralise(unreadable.length, "account")} not readable)` : "";
+      // Deployments that read the same are one line with their number, so the lines add up to the count.
+      const lines = groupByLine(deployments, (d) => `${d.modelLabel} (${d.sku ?? "unknown SKU"}, ${d.location})`);
       return {
         status: "pass",
-        summary: `${pluralise(rows.length, "model deployment")} found across ${pluralise(readableCount, "readable Azure OpenAI account")}${partialNote}.`,
-        evidence: [],
+        summary: `${pluralise(deployments.length, "model deployment")} found across ${pluralise(readableCount, "readable Azure OpenAI account")}${partialNote}.`,
+        evidence: fineTuned.slice(0, 50),
         observed: [
-          ...[...new Set(observed)].slice(0, 49),
+          ...lines.map(([line, of]) => counted(line, of.length)).slice(0, 49),
           ...(unreadable.length > 0 ? [`${pluralise(unreadable.length, "Azure OpenAI account")} could not be inventoried`] : []),
         ],
-        table: { subject: "Model", columns: ["SKU", "Region"], rows: rows.slice(0, 50) },
+        table: {
+          subject: "Model",
+          columns: ["SKU", "Region"],
+          // A model on more than one line also carries its SKU and region, so that no two rows have the same name.
+          rows: lines.slice(0, 50).map(([, of]) => {
+            const { modelLabel, sku, location } = of[0]!;
+            const shared = lines.filter(([, other]) => other[0]!.modelLabel === modelLabel).length > 1;
+            return { name: `${counted(modelLabel, of.length)}${shared ? ` (${sku ?? "unknown SKU"}, ${location})` : ""}`, values: [sku, location] };
+          }),
+        },
       };
     },
   },

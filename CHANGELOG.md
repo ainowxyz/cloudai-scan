@@ -2,8 +2,13 @@
 
 ## Unreleased
 
-Rules version 2026.12.6. Results can change for WRK-004, ZONE-001, ZONE-002, REPO-002, REPO-005, OAI-002 to OAI-006, OAI-008, OAI-009 and OAI-011.
+Rules version 2026.12.7. Results can change for BDK-006, WRK-004, ZONE-001, ZONE-002, REPO-002, REPO-005, OAI-002 to OAI-006, OAI-008, OAI-009 and OAI-011. (2026.12.2 added Azure OpenAI, AZO-001 to AZO-006, and AWS Bedrock, BDK-001 to BDK-006.)
 
+- BDK-006 lists the account's own application inference profiles (`type=APPLICATION`). It listed AWS's cross-region profiles, which every account has, as the company's model resources. A region with nothing of the account's own is now Not applicable, not Pass.
+- BDK-006 publishes counts and foundation model names only. The names of custom models, profiles and provisioned throughput, and ARNs (which can carry the AWS account ID), are in evidence only. Its table has one row per kind and foundation model, each with its own row name, and custom models come first.
+- AZO-006, OAI-009, OAI-010 and AIG-007 publish a fine-tuned model as its base model followed by "(fine-tuned)", not as an ID that carries a name the customer chose. The full ID is in evidence. Where several share a line it starts with their number ("2 × "). Long lists are still cut (after 25 names, or 49 for AZO-006), so the lines can add up to less than the count.
+- AZO-006 also writes identical deployments as one line and one table row with their number. A model on more than one row has its SKU and region in the row name.
+- A model reported with its provider in front, or as an AWS ARN, is masked like any other: no fine-tune owner, chosen name or account ID in a published result.
 - WRK-004 compares Access applications with what a route actually serves. A `*.example.com/*` route is no longer covered by an application for `example.com` alone: it passed and is now Needs review. An application for `*.example.com` now covers that route, a `*-api.example.com/*` route, and hostnames one level under `example.com` (all were Needs review). A `*example.com/*` route needs applications for both `example.com` and `*.example.com`.
 - ZONE-001 and ZONE-002 count only rules that block or challenge (`block`, `challenge`, `js_challenge`, `managed_challenge`). A rate limiting rule that only logs, and a custom rule that only skips or logs, passed them before.
 - Cloudflare account: every page of the API Shield operations list is read. Only the first 50 were, so ZONE-001 could not settle on a zone whose labelled endpoint came later. A list that cannot be read in full is recorded as an error.

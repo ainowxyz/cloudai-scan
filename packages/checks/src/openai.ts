@@ -1,5 +1,5 @@
 import type { CheckDefinition, OpenAIApiKeyFact, OpenAIFacts, OpenAIProjectFact } from "./types.js";
-import { agree, daysBetween, notApplicable, notReadable, num, olderThanDays, pluralise, tally, ofTotal } from "./util.js";
+import { agree, counted, daysBetween, groupByLine, notApplicable, notReadable, num, olderThanDays, pluralise, publicModelName, tally, ofTotal } from "./util.js";
 
 const UNUSED_DAYS = 90;
 const OLD_KEY_DAYS = 365;
@@ -27,6 +27,9 @@ function sameModel(a: string, b: string): boolean {
   const snapshot = (long: string, short: string) => long.startsWith(`${short}-`) && /^(\d{4}-\d{2}-\d{2}|\d{4})$/.test(long.slice(short.length + 1));
   return a === b || snapshot(a, b) || snapshot(b, a);
 }
+
+/** Fine-tuned IDs carry names their owner chose: they are kept in evidence and published only as their base model. */
+const fineTunes = (ids: string[]) => ids.filter((id) => publicModelName(id) !== id).slice(0, 50);
 
 const label = (k: { project: string; key: OpenAIApiKeyFact }) => `${k.project}: ${k.key.name ?? k.key.id}`;
 
@@ -254,15 +257,18 @@ export const openaiChecks: CheckDefinition<OpenAIFacts>[] = [
       if (limits.length === 0) return unread > 0 ? notReadable("Project rate limits could not be read with this admin key.") : notApplicable("No project rate limits were returned.");
       // A partial usage read would hide models that were used, so only a complete one narrows the list.
       const used = f.modelsUsed30dUnread?.length ? undefined : f.modelsUsed30d;
-      const models = [...new Set(limits.map((l) => l.model))].filter((m) => !used || used.some((u) => sameModel(u, m)));
+      // Matched on the full ID, listed by the publishable name: fine-tunes of one base model share a row.
+      const ids = [...new Set(limits.map((l) => l.model))].filter((m) => !used || used.some((u) => sameModel(u, m)));
+      const models = groupByLine(ids, publicModelName);
       const range = (xs: number[]) => (xs.length === 0 ? null : Math.min(...xs) === Math.max(...xs) ? num(xs[0]!) : `${num(Math.min(...xs))} to ${num(Math.max(...xs))}`);
       // One row per model. The sentence form and the table are built from the same two values, so they cannot disagree.
-      const perModel = models.slice(0, 12).map((m) => {
-        const rows = limits.filter((l) => l.model === m);
+      const perModel = models.slice(0, 12).map(([name, of]) => {
+        const rows = limits.filter((l) => of.includes(l.model));
         const rpm = range(rows.map((r) => r.maxRequestsPer1Minute).filter((x): x is number => typeof x === "number"));
         const tpm = range(rows.map((r) => r.maxTokensPer1Minute).filter((x): x is number => typeof x === "number"));
-        return { name: m, values: [rpm, tpm] };
+        return { name: counted(name, of.length), values: [rpm, tpm] };
       });
+      const listed = models.slice(0, 12).reduce((n, [, of]) => n + of.length, 0);
       const observed = perModel.map(({ name, values: [rpm, tpm] }) => `${name}: ${[rpm && `${rpm} requests per minute`, tpm && `${tpm} tokens per minute`].filter(Boolean).join(", ")}`);
       // With no model used at all, a project not read cannot hide any limit for one.
       if (observed.length === 0)
@@ -272,7 +278,7 @@ export const openaiChecks: CheckDefinition<OpenAIFacts>[] = [
       const table = { subject: "Model", columns: ["Requests per minute", "Tokens per minute"], rows: perModel };
       const incomplete = gap ? `; rate limits could not be read for ${gap}, so the values may be incomplete` : "";
       if (gap) observed.push(`Not read: rate limits of ${gap}`);
-      return { status: "pass", summary: `Read the rate limits for ${pluralise(models.length, "model")} ${used ? "used in the last 30 days" : "configured in active projects"}${models.length > perModel.length ? `; the first ${perModel.length} are listed` : ""}${incomplete}.`, evidence: [], observed, table };
+      return { status: "pass", summary: `Read the rate limits for ${pluralise(ids.length, "model")} ${used ? "used in the last 30 days" : "configured in active projects"}${ids.length > listed ? `; the first ${listed} are listed` : ""}${incomplete}.`, evidence: fineTunes(ids), observed, table };
     },
   },
   {
@@ -289,13 +295,16 @@ export const openaiChecks: CheckDefinition<OpenAIFacts>[] = [
     evaluate: (f) => {
       if (f.modelsUsed30d === undefined) return notReadable("Usage data could not be read with this admin key.");
       const unread = f.modelsUsed30dUnread ?? [];
+      const names = groupByLine(f.modelsUsed30d, publicModelName).map(([name, of]) => counted(name, of.length));
+      const listed = `Models called in the last 30 days: ${names.slice(0, 25).join(", ")}`;
+      const evidence = fineTunes(f.modelsUsed30d);
       if (unread.length > 0) {
         const gap = `${unread.join(" and ")} usage could not be read`;
         if (f.modelsUsed30d.length === 0) return notReadable(`No models in the usage data that could be read; ${gap}.`);
-        return { status: "pass", summary: `${pluralise(f.modelsUsed30d.length, "model")} used in the last 30 days; ${gap}, so the list may be incomplete.`, evidence: [], observed: [`Models called in the last 30 days: ${f.modelsUsed30d.slice(0, 25).join(", ")}`, `Not read: ${unread.join(" and ")} usage`] };
+        return { status: "pass", summary: `${pluralise(f.modelsUsed30d.length, "model")} used in the last 30 days; ${gap}, so the list may be incomplete.`, evidence, observed: [listed, `Not read: ${unread.join(" and ")} usage`] };
       }
       if (f.modelsUsed30d.length === 0) return { status: "pass", summary: "No model usage was recorded in the last 30 days.", evidence: [], observed: ["No models called in the last 30 days"] };
-      return { status: "pass", summary: `${pluralise(f.modelsUsed30d.length, "model")} used in the last 30 days.`, evidence: [], observed: [`Models called in the last 30 days: ${f.modelsUsed30d.slice(0, 25).join(", ")}`] };
+      return { status: "pass", summary: `${pluralise(f.modelsUsed30d.length, "model")} used in the last 30 days.`, evidence, observed: [listed] };
     },
   },
   {

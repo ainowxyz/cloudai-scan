@@ -64,6 +64,12 @@ describe("Azure OpenAI checks (AZO-001..AZO-006)", () => {
     }
   });
 
+  it("gives every deployment row its own name", () => {
+    const west = { ...passingAccount, id: `${passingAccount.id}-west`, location: "westeurope" };
+    const rows = byId({ accounts: [passingAccount, west], collectedAt: "2026-12-21T00:00:00Z" }).get("AZO-006")?.table?.rows ?? [];
+    expect(rows.map((r) => r.name)).toEqual(["gpt-4o (2024-11-20) (DataZoneStandard, uksouth)", "gpt-4o (2024-11-20) (DataZoneStandard, westeurope)"]);
+  });
+
   it("reports unverifiable (not fail) when settings are null/unknown and discloses partial AZO-006 coverage", () => {
     const allUnread = byId({ collectedAt: "2026-12-21T00:00:00Z" });
     for (const id of ["AZO-001", "AZO-002", "AZO-003", "AZO-004", "AZO-005", "AZO-006"]) {
@@ -101,5 +107,42 @@ describe("Azure OpenAI checks (AZO-001..AZO-006)", () => {
     for (const id of ["AZO-001", "AZO-002", "AZO-003", "AZO-004", "AZO-005", "AZO-006"]) {
       expect(res.get(id)?.status, id).toBe("not_applicable");
     }
+  });
+
+  it("AZO-006 publishes the base of a fine-tuned model, not the name the customer gave it", () => {
+    const ft = "gpt-4o-mini-2024-07-18.ft-0a1b2c3d4e5f-contoso-claims";
+    const res = byId({
+      accounts: [
+        {
+          ...passingAccount,
+          deployments: [{ name: "claims", modelName: ft, modelVersion: "1", skuName: "Standard", raiPolicyName: null }],
+        },
+      ],
+      collectedAt: "2026-12-21T00:00:00Z",
+    }).get("AZO-006")!;
+    expect(JSON.stringify([res.summary, res.observed, res.table])).not.toContain("contoso");
+    expect(res.observed).toEqual(["gpt-4o-mini-2024-07-18 (fine-tuned) (Standard, uksouth)"]);
+    expect(res.table?.rows).toEqual([{ name: "gpt-4o-mini-2024-07-18 (fine-tuned)", values: ["Standard", "uksouth"] }]);
+    expect(res.evidence).toEqual([`aoai-prod/claims: ${ft}`]);
+  });
+
+  it("AZO-006 says how many deployments share one line", () => {
+    const deployment = (name: string, modelName: string) => ({ name, modelName, modelVersion: "1", skuName: "Standard", raiPolicyName: null });
+    const res = byId({
+      accounts: [
+        {
+          ...passingAccount,
+          deployments: [
+            deployment("claims", "gpt-4o-mini-2024-07-18.ft-0a1b2c3d4e5f-contoso-claims"),
+            deployment("support", "gpt-4o-mini-2024-07-18.ft-6a7b8c9d0e1f-contoso-support"),
+          ],
+        },
+      ],
+      collectedAt: "2026-12-21T00:00:00Z",
+    }).get("AZO-006")!;
+    expect(res.summary).toContain("2 model deployments");
+    expect(res.observed).toEqual(["2 × gpt-4o-mini-2024-07-18 (fine-tuned) (Standard, uksouth)"]);
+    expect(res.table?.rows).toEqual([{ name: "2 × gpt-4o-mini-2024-07-18 (fine-tuned)", values: ["Standard", "uksouth"] }]);
+    expect(res.evidence).toHaveLength(2);
   });
 });
