@@ -2,8 +2,14 @@
 
 ## Unreleased
 
-Rules version 2026.12.7. Results can change for BDK-006, WRK-004, ZONE-001, ZONE-002, REPO-002, REPO-005, OAI-002 to OAI-006, OAI-008, OAI-009 and OAI-011. (2026.12.2 added Azure OpenAI, AZO-001 to AZO-006, and AWS Bedrock, BDK-001 to BDK-006.)
+Rules version 2026.12.8. Results can change for BDK-002, BDK-003, BDK-004, BDK-006, WRK-004, ZONE-001, ZONE-002, REPO-002, REPO-005, OAI-002 to OAI-006, OAI-008, OAI-009 and OAI-011, and BDK-007 is new. (2026.12.2 added Azure OpenAI, AZO-001 to AZO-006, and AWS Bedrock, BDK-001 to BDK-006.)
 
+- **BDK-002 is narrower.** It passes on content filters or denied topics. A guardrail with only a sensitive-information filter passed it before and now does not. BDK-002 no longer answers the data loss question (GAI-09).
+- New BDK-007 passes when a guardrail blocks or masks a PII type or a regex pattern, and answers GAI-09. It fails when there are guardrails and none does, so an AWS Bedrock result can change from Pass to Fail.
+- In a region with no guardrail, BDK-007 is Not applicable, as BDK-003 and BDK-004 are: there is no filter to read, and BDK-002 fails for the missing guardrail. The data loss question (GAI-09) then has no AWS Bedrock line. Before, it showed BDK-002's fail.
+- BDK-002, BDK-003, BDK-004 and BDK-007 read the latest published version of each guardrail, not its working draft. A change saved and never published no longer counts. A guardrail never published is still read as its draft, and the result says so. One more request is sent per guardrail.
+- BDK-003 says that with InvokeModel the prompt-attack filter applies only to input marked with guardrail input tags.
+- Connectors: a successful Azure sign-in is no longer listed among the requests of a run, so a run that got a token and could read no account reads nothing (`readNothing`) and is not a successful check.
 - BDK-006 lists the account's own application inference profiles (`type=APPLICATION`). It listed AWS's cross-region profiles, which every account has, as the company's model resources. A region with nothing of the account's own is now Not applicable, not Pass.
 - BDK-006 publishes counts and foundation model names only. The names of custom models, profiles and provisioned throughput, and ARNs (which can carry the AWS account ID), are in evidence only. Its table has one row per kind and foundation model, each with its own row name, and custom models come first.
 - AZO-006, OAI-009, OAI-010 and AIG-007 publish a fine-tuned model as its base model followed by "(fine-tuned)", not as an ID that carries a name the customer chose. The full ID is in evidence. Where several share a line it starts with their number ("2 × "). Long lists are still cut (after 25 names, or 49 for AZO-006), so the lines can add up to less than the count.

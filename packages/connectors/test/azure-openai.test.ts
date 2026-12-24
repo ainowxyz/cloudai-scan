@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { assertReadOnly, azureOpenAIConnector, getJson, parseAzureCredentials } from "../src/index.js";
+import { assertReadOnly, azureOpenAIConnector, getJson, parseAzureCredentials, readNothing } from "../src/index.js";
 
 const TENANT = "11111111-1111-1111-1111-111111111111";
 const SUB = "22222222-2222-2222-2222-222222222222";
@@ -187,5 +187,20 @@ describe("azureOpenAIConnector verify and collect", () => {
     const collected = await azureOpenAIConnector.collect(CREDS, new Date("2026-12-21T00:00:00Z"));
     expect(collected.facts.accounts).toBeUndefined();
     expect(collected.errors.length).toBeGreaterThan(0);
+  });
+
+  it("does not count signing in as a read: a token and a refused account list is nothing read", async () => {
+    const answers = (accounts: Response) =>
+      vi.fn(async (input: string | URL) =>
+        String(input).includes("/oauth2/v2.0/token") ? new Response(JSON.stringify({ access_token: "arm-token-abc" }), { status: 200 }) : accounts,
+      );
+    vi.stubGlobal("fetch", answers(new Response(JSON.stringify({ error: { message: "denied" } }), { status: 403 })));
+    const refused = await azureOpenAIConnector.collect(CREDS);
+    expect(readNothing(refused)).toBe(true);
+    // Callers that count failed requests against `endpoints` see the same: one request, refused.
+    expect(refused.endpoints).toEqual(["GET /providers/Microsoft.CognitiveServices/accounts"]);
+
+    vi.stubGlobal("fetch", answers(new Response(JSON.stringify({ value: [] }), { status: 200 })));
+    expect(readNothing(await azureOpenAIConnector.collect(CREDS))).toBe(false);
   });
 });

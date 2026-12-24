@@ -296,6 +296,8 @@ export interface AzureOpenAIFacts {
 export interface AwsBedrockGuardrailFact {
   id: string;
   name: string;
+  /** The version read: the latest published number, or "DRAFT" when the guardrail was never published. */
+  version?: string;
   hasContentFilter: boolean;
   hasPromptAttackFilter: boolean;
   hasTopicPolicy: boolean;

@@ -1,10 +1,19 @@
-import type { AwsBedrockFacts, CheckDefinition } from "./types.js";
+import type { AwsBedrockFacts, AwsBedrockGuardrailFact, CheckDefinition } from "./types.js";
 import { agree, notApplicable, notReadable, pluralise } from "./util.js";
 
 const DOCS_LOGGING = "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_GetModelInvocationLoggingConfiguration.html";
 const DOCS_GUARDRAILS = "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_GetGuardrail.html";
 const DOCS_CUSTOM = "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_GetCustomModel.html";
 const DOCS_PROFILES = "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_ListInferenceProfiles.html";
+
+const GUARDRAIL_SOURCE = "GET /guardrails?guardrailIdentifier={guardrailIdentifier}: version; GET /guardrails/{guardrailIdentifier}?guardrailVersion={version}";
+const VERSION_LIMIT = "Reads the latest published version of each guardrail, or the working draft when none is published. An application may use another version.";
+
+/** Said beside guardrail counts when a guardrail nobody published was read as its working draft. */
+function draftNote(guardrails: AwsBedrockGuardrailFact[]): string[] {
+  const drafts = guardrails.filter((g) => g.version === "DRAFT").length;
+  return drafts > 0 ? [`Working draft read for ${pluralise(drafts, "guardrail")} with no published version`] : [];
+}
 
 /**
  * The foundation model an ARN names, or null. Only AWS's own models have no account ID in their ARN. Any other
@@ -42,33 +51,31 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
   {
     id: "BDK-002",
     provider: "aws-bedrock",
-    title: "Bedrock Guardrails are configured with content or PII filters",
-    description: "Lists Amazon Bedrock Guardrails in the region and inspects each guardrail's content, denied-topic and sensitive-information policies.",
+    title: "Bedrock Guardrails are configured with content filters or denied topics",
+    description: "Lists Amazon Bedrock Guardrails in the region and inspects each guardrail's content and denied-topic policies.",
     severity: "medium",
-    source: "GET /guardrails; GET /guardrails/{guardrailIdentifier}?guardrailVersion={version}: contentPolicy, topicPolicy, sensitiveInformationPolicy",
+    source: `GET /guardrails; ${GUARDRAIL_SOURCE}: contentPolicy, topicPolicy`,
     docsUrl: DOCS_GUARDRAILS,
-    limits: "Shows guardrails defined in this region. It does not prove every application inference call passes a guardrailIdentifier.",
-    remediation: "Create at least one Amazon Bedrock Guardrail with content, denied-topic or sensitive-information filters and attach it to production inference calls.",
-    answers: [
-      { framework: "generic-ai", itemId: "GAI-09" },
-      { framework: "generic-ai", itemId: "GAI-17" },
-    ],
+    limits: `Shows guardrails defined in this region. It does not prove every application inference call passes a guardrailIdentifier. ${VERSION_LIMIT}`,
+    remediation: "Create at least one Amazon Bedrock Guardrail with content or denied-topic filters, publish it and attach it to production inference calls.",
+    answers: [{ framework: "generic-ai", itemId: "GAI-17" }],
     evaluate: (f) => {
       if (f.guardrails === undefined) return notReadable("Bedrock Guardrails could not be read with this IAM credential.");
       const unread = f.guardrailsUnreadableCount ?? 0;
-      const active = f.guardrails.filter((g) => g.hasContentFilter || g.hasTopicPolicy || g.hasSensitiveInfoFilter);
+      const active = f.guardrails.filter((g) => g.hasContentFilter || g.hasTopicPolicy);
       const observed = [
         `${pluralise(f.guardrails.length, "readable guardrail")} in ${f.region}`,
-        `${active.length} with content, topic or sensitive-information filters`,
+        `${active.length} with content or topic filters`,
+        ...draftNote(f.guardrails),
         ...(unread > 0 ? [`${pluralise(unread, "guardrail")} could not be read`] : []),
       ];
       if (active.length > 0) {
-        return { status: "pass", summary: `${pluralise(active.length, "Bedrock Guardrail")} configured with content, topic or sensitive-information filters.`, evidence: [], observed };
+        return { status: "pass", summary: `${pluralise(active.length, "Bedrock Guardrail")} configured with content or topic filters.`, evidence: [], observed };
       }
       if (unread > 0) {
         return notReadable(`${pluralise(unread, "Bedrock Guardrail")} could not be inspected in ${f.region}.`);
       }
-      return { status: "fail", summary: "No Bedrock Guardrail with content, topic or sensitive-information filters was found in this region.", evidence: [], observed };
+      return { status: "fail", summary: "No Bedrock Guardrail with content or topic filters was found in this region.", evidence: [], observed };
     },
   },
   {
@@ -77,10 +84,10 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
     title: "Bedrock Guardrails enable prompt-attack filtering",
     description: "Reads contentPolicy.filters on each Bedrock Guardrail. Passes when at least one guardrail enables the PROMPT_ATTACK filter.",
     severity: "medium",
-    source: "GET /guardrails/{guardrailIdentifier}?guardrailVersion={version}: contentPolicy.filters[type=PROMPT_ATTACK]",
+    source: `${GUARDRAIL_SOURCE}: contentPolicy.filters[type=PROMPT_ATTACK]`,
     docsUrl: DOCS_GUARDRAILS,
-    limits: "Shows whether a guardrail enables prompt-attack filtering. It does not verify that every application attaches that guardrail or test live injection resistance.",
-    remediation: "Enable the PROMPT_ATTACK content filter on your production Amazon Bedrock Guardrail.",
+    limits: `Shows whether a guardrail enables prompt-attack filtering. It does not verify that every application attaches that guardrail or test live injection resistance. With InvokeModel and InvokeModelWithResponseStream, Bedrock applies the prompt-attack filter only to user input marked with guardrail input tags; without tags, prompt attacks are not filtered. A filter enabled in the configuration does not show that requests are filtered. ${VERSION_LIMIT}`,
+    remediation: "Enable the PROMPT_ATTACK content filter on your production Amazon Bedrock Guardrail and publish a new version.",
     answers: [{ framework: "generic-ai", itemId: "GAI-16" }],
     evaluate: (f) => {
       if (f.guardrails === undefined) return notReadable("Bedrock Guardrails could not be read with this IAM credential.");
@@ -89,6 +96,7 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
       const withPromptAttack = f.guardrails.filter((g) => g.hasPromptAttackFilter);
       const observed = [
         `${withPromptAttack.length} of ${pluralise(f.guardrails.length, "readable guardrail")} with PROMPT_ATTACK filtering`,
+        ...draftNote(f.guardrails),
         ...(unread > 0 ? [`${pluralise(unread, "guardrail")} could not be read`] : []),
       ];
       if (withPromptAttack.length > 0) {
@@ -111,10 +119,10 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
     title: "Bedrock Guardrails use customer-managed KMS keys",
     description: "Reads kmsKeyArn on each Bedrock Guardrail. Passes when every guardrail is encrypted with a customer-managed KMS key rather than an AWS-owned key.",
     severity: "medium",
-    source: "GET /guardrails/{guardrailIdentifier}?guardrailVersion={version}: kmsKeyArn",
+    source: `${GUARDRAIL_SOURCE}: kmsKeyArn`,
     docsUrl: DOCS_GUARDRAILS,
-    limits: "Shows whether a KMS key ARN is configured on each guardrail. It does not inspect KMS key policies or rotation settings.",
-    remediation: "Configure a customer-managed AWS KMS key on each Amazon Bedrock Guardrail.",
+    limits: `Shows whether a KMS key ARN is configured on each guardrail. It does not inspect KMS key policies or rotation settings. ${VERSION_LIMIT}`,
+    remediation: "Configure a customer-managed AWS KMS key on each Amazon Bedrock Guardrail and publish a new version.",
     answers: [{ framework: "generic-ai", itemId: "GAI-08" }],
     evaluate: (f) => {
       if (f.guardrails === undefined) return notReadable("Bedrock Guardrails could not be read with this IAM credential.");
@@ -124,6 +132,7 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
       const encrypted = f.guardrails.length - missing.length;
       const observed = [
         `${encrypted} of ${pluralise(f.guardrails.length, "readable guardrail")} encrypted with a customer-managed KMS key`,
+        ...draftNote(f.guardrails),
         ...(unread > 0 ? [`${pluralise(unread, "guardrail")} could not be read`] : []),
       ];
       if (missing.length > 0) {
@@ -270,6 +279,41 @@ export const awsBedrockChecks: CheckDefinition<AwsBedrockFacts>[] = [
           columns: ["Count", "Region"],
           rows: listed.map((g) => ({ name: g.model ? `${g.kind} on ${g.model}` : `${g.kind}, foundation model not shown`, values: [String(g.count), f.region] })),
         },
+      };
+    },
+  },
+  {
+    id: "BDK-007",
+    provider: "aws-bedrock",
+    title: "Bedrock Guardrails enable a sensitive-information filter",
+    description: "Reads sensitiveInformationPolicy on each Bedrock Guardrail. Passes when at least one guardrail blocks or masks a PII type or a regex pattern.",
+    severity: "medium",
+    source: `${GUARDRAIL_SOURCE}: sensitiveInformationPolicy.piiEntities, sensitiveInformationPolicy.regexes`,
+    docsUrl: DOCS_GUARDRAILS,
+    limits: `Shows whether a guardrail blocks or masks a PII type or a regex pattern. The configuration does not show which requests use the guardrail. ${VERSION_LIMIT}`,
+    remediation: "Set PII types or regex patterns to block or mask on your production Amazon Bedrock Guardrail and publish a new version.",
+    answers: [{ framework: "generic-ai", itemId: "GAI-09" }],
+    evaluate: (f) => {
+      if (f.guardrails === undefined) return notReadable("Bedrock Guardrails could not be read with this IAM credential.");
+      const unread = f.guardrailsUnreadableCount ?? 0;
+      if (f.guardrails.length === 0 && unread === 0) return notApplicable("No Bedrock Guardrails found in this region.");
+      const filtering = f.guardrails.filter((g) => g.hasSensitiveInfoFilter);
+      const observed = [
+        `${filtering.length} of ${pluralise(f.guardrails.length, "readable guardrail")} with a sensitive-information filter`,
+        ...draftNote(f.guardrails),
+        ...(unread > 0 ? [`${pluralise(unread, "guardrail")} could not be read`] : []),
+      ];
+      if (filtering.length > 0) {
+        return { status: "pass", summary: `${pluralise(filtering.length, "Bedrock Guardrail")} ${agree(filtering.length, "enables", "enable")} a sensitive-information filter.`, evidence: [], observed };
+      }
+      if (unread > 0) {
+        return notReadable(`${pluralise(unread, "Bedrock Guardrail")} could not be inspected in ${f.region}.`);
+      }
+      return {
+        status: "fail",
+        summary: "None of the Bedrock Guardrails in this region enable a sensitive-information filter.",
+        evidence: f.guardrails.slice(0, 10).map((g) => g.name),
+        observed,
       };
     },
   },

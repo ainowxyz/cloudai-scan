@@ -1,3 +1,4 @@
+import { runChecks } from "@cloudaisecurity/checks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertReadOnly, awsBedrockConnector, parseAwsBedrockCredentials, redact, signAwsGetHeaders } from "../src/index.js";
 
@@ -123,7 +124,10 @@ describe("awsBedrockConnector verify and collect", () => {
           );
         }
         if (url.endsWith("/guardrails")) {
-          return new Response(JSON.stringify({ guardrails: [{ id: "gr-1", name: "prod-guardrail", version: "1" }] }), { status: 200 });
+          return new Response(JSON.stringify({ guardrails: [{ id: "gr-1", name: "prod-guardrail", version: "DRAFT" }] }), { status: 200 });
+        }
+        if (url.endsWith("/guardrails?guardrailIdentifier=gr-1")) {
+          return new Response(JSON.stringify({ guardrails: [{ id: "gr-1", version: "DRAFT" }, { id: "gr-1", version: "1" }] }), { status: 200 });
         }
         if (url.endsWith("/custom-models")) {
           return new Response(JSON.stringify({ modelSummaries: [{ modelArn: "cm-1", modelName: "acme-ft", baseModelArn: "base-1" }] }), { status: 200 });
@@ -200,6 +204,7 @@ describe("awsBedrockConnector verify and collect", () => {
       {
         id: "gr-1",
         name: "prod-guardrail",
+        version: "1",
         hasContentFilter: true,
         hasPromptAttackFilter: true,
         hasTopicPolicy: false,
@@ -276,7 +281,12 @@ describe("awsBedrockConnector verify and collect", () => {
           );
         }
         if (url.endsWith("/guardrails")) {
-          return new Response(JSON.stringify({ guardrails: [{ id: "gr-detect", name: "detect-only-guardrail", version: "1" }] }), {
+          return new Response(JSON.stringify({ guardrails: [{ id: "gr-detect", name: "detect-only-guardrail", version: "DRAFT" }] }), {
+            status: 200,
+          });
+        }
+        if (url.endsWith("/guardrails?guardrailIdentifier=gr-detect")) {
+          return new Response(JSON.stringify({ guardrails: [{ id: "gr-detect", version: "DRAFT" }, { id: "gr-detect", version: "1" }] }), {
             status: 200,
           });
         }
@@ -297,6 +307,7 @@ describe("awsBedrockConnector verify and collect", () => {
       {
         id: "gr-detect",
         name: "detect-only-guardrail",
+        version: "1",
         hasContentFilter: false,
         hasPromptAttackFilter: false,
         hasTopicPolicy: false,
@@ -304,5 +315,94 @@ describe("awsBedrockConnector verify and collect", () => {
         hasKmsKey: false,
       },
     ]);
+  });
+});
+
+/**
+ * Recorded guardrail responses. `versions` are the numbered ones AWS lists beside DRAFT; `details` answers
+ * GetGuardrail by version, and a number there is the status AWS refused it with.
+ */
+function stubGuardrails(guardrails: Record<string, { versions: string[] | number; details: Record<string, object | number> }>) {
+  const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+  const refused = (status: number) => new Response(JSON.stringify({ message: "refused" }), { status });
+  const arn = (id: string) => `arn:aws:bedrock:us-east-1:123456789012:guardrail/${id}`;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string | URL) => {
+      const u = new URL(String(input));
+      if (u.pathname === "/guardrails") {
+        const of = u.searchParams.get("guardrailIdentifier");
+        if (of === null) return json({ guardrails: Object.keys(guardrails).map((id) => ({ id, arn: arn(id), name: id, version: "DRAFT" })) });
+        const { versions } = guardrails[of.split("/")[1]!]!;
+        return typeof versions === "number" ? refused(versions) : json({ guardrails: ["DRAFT", ...versions].map((version) => ({ version })) });
+      }
+      if (u.pathname.startsWith("/guardrails/")) {
+        const id = u.pathname.split("/")[2]!;
+        const detail = guardrails[id]!.details[u.searchParams.get("guardrailVersion")!] ?? 404;
+        return typeof detail === "number" ? refused(detail) : json({ guardrailId: id, name: id, ...detail });
+      }
+      const empty: Record<string, object> = {
+        "/logging/modelinvocations": {},
+        "/custom-models": { modelSummaries: [] },
+        "/model-customization-jobs": { modelCustomizationJobSummaries: [] },
+        "/inference-profiles": { inferenceProfileSummaries: [] },
+        "/provisioned-model-throughputs": { provisionedModelSummaries: [] },
+      };
+      return json(empty[u.pathname]);
+    }),
+  );
+}
+
+const promptAttack = { contentPolicy: { filters: [{ type: "PROMPT_ATTACK", inputStrength: "HIGH", outputStrength: "NONE" }] } };
+const piiBlock = { sensitiveInformationPolicy: { piiEntities: [{ type: "EMAIL", action: "ANONYMIZE" }] } };
+const collectChecks = async () => {
+  const collected = await awsBedrockConnector.collect(CREDS, new Date("2026-12-21T00:00:00Z"));
+  return { collected, results: new Map(runChecks("aws-bedrock", collected.facts).map((r) => [r.id, r])) };
+};
+
+describe("awsBedrockConnector guardrail versions", () => {
+  it("evaluates the latest published version, not the working draft", async () => {
+    stubGuardrails({ gr1: { versions: ["2", "10", "9"], details: { DRAFT: promptAttack, "10": {} } } });
+    const { collected, results } = await collectChecks();
+    expect(collected.errors).toEqual([]);
+    expect(collected.facts.guardrails?.[0]).toMatchObject({ version: "10", hasPromptAttackFilter: false });
+    expect(results.get("BDK-003")?.status).toBe("fail");
+  });
+
+  it("reads the working draft of a guardrail that was never published, and says so", async () => {
+    stubGuardrails({ gr1: { versions: [], details: { DRAFT: promptAttack } } });
+    const { collected, results } = await collectChecks();
+    expect(collected.facts.guardrails?.[0]).toMatchObject({ version: "DRAFT", hasPromptAttackFilter: true });
+    expect(results.get("BDK-003")?.observed).toContain("Working draft read for 1 guardrail with no published version");
+  });
+
+  it("does not fall back to the draft when the versions cannot be listed", async () => {
+    stubGuardrails({ gr1: { versions: 403, details: { DRAFT: promptAttack } } });
+    const { collected, results } = await collectChecks();
+    expect(collected.facts.guardrails).toEqual([]);
+    expect(collected.facts.guardrailsUnreadableCount).toBe(1);
+    expect(results.get("BDK-003")?.status).toBe("unverifiable");
+  });
+});
+
+describe("BDK-007 from recorded responses", () => {
+  it("passes on a sensitive-information filter, which no longer passes BDK-002", async () => {
+    stubGuardrails({ gr1: { versions: ["1"], details: { "1": piiBlock } } });
+    const { results } = await collectChecks();
+    expect(results.get("BDK-007")?.status).toBe("pass");
+    expect(results.get("BDK-002")?.status).toBe("fail");
+  });
+
+  it("fails when no guardrail has one", async () => {
+    stubGuardrails({ gr1: { versions: ["1"], details: { "1": promptAttack } } });
+    const { results } = await collectChecks();
+    expect(results.get("BDK-007")?.status).toBe("fail");
+    expect(results.get("BDK-002")?.status).toBe("pass");
+  });
+
+  it("is not readable when a guardrail could not be inspected", async () => {
+    stubGuardrails({ gr1: { versions: ["1"], details: { "1": 403 } } });
+    const { results } = await collectChecks();
+    expect(results.get("BDK-007")?.status).toBe("unverifiable");
   });
 });
