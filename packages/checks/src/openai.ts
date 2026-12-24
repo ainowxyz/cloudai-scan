@@ -133,7 +133,8 @@ export const openaiChecks: CheckDefinition<OpenAIFacts>[] = [
           };
         return { status: "fail", summary: `${pluralise(without.length, "active project")} ${agree(without.length, "has", "have")} no hard spend limit, and no organization limit is set.`, evidence: without.slice(0, 10).map((p) => p.name), observed };
       }
-      if (known.length < projects.length || known.length === 0) return notReadable("Spend limits could not be read with this admin key.");
+      if (known.length === 0) return notReadable("Spend limits could not be read with this admin key.");
+      if (known.length < projects.length) return notReadable(`Spend limits could not be read for ${pluralise(projects.length - known.length, "active project")}.`);
       return { status: "pass", summary: "Every active project has a hard spend limit.", evidence: [], observed };
     },
   },
@@ -250,7 +251,10 @@ export const openaiChecks: CheckDefinition<OpenAIFacts>[] = [
       const projects = active(f);
       if (!projects) return notReadable("Projects could not be read with this admin key.");
       const limits = projects.flatMap((p) => p.rateLimits ?? []);
-      if (limits.length === 0) return projects.some((p) => p.rateLimits === undefined) ? notReadable("Project rate limits could not be read with this admin key.") : notApplicable("No project rate limits were returned.");
+      // A project not read may hold other values, or limits for other models.
+      const unread = projects.filter((p) => p.rateLimits === undefined).length;
+      const gap = unread > 0 ? `${unread} of ${pluralise(projects.length, "active project")}` : "";
+      if (limits.length === 0) return unread > 0 ? notReadable("Project rate limits could not be read with this admin key.") : notApplicable("No project rate limits were returned.");
       // A partial usage read would hide models that were used, so only a complete one narrows the list.
       const used = f.modelsUsed30dUnread?.length ? undefined : f.modelsUsed30d;
       // Matched on the full ID, listed by the publishable name: fine-tunes of one base model share a row.
@@ -266,9 +270,15 @@ export const openaiChecks: CheckDefinition<OpenAIFacts>[] = [
       });
       const listed = models.slice(0, 12).reduce((n, [, of]) => n + of.length, 0);
       const observed = perModel.map(({ name, values: [rpm, tpm] }) => `${name}: ${[rpm && `${rpm} requests per minute`, tpm && `${tpm} tokens per minute`].filter(Boolean).join(", ")}`);
-      if (observed.length === 0) return notApplicable("No rate limits were returned for the models used in the last 30 days.");
+      // With no model used at all, a project not read cannot hide any limit for one.
+      if (observed.length === 0)
+        return gap && used?.length !== 0
+          ? notReadable(`No rate limits were found for the models used in the last 30 days, and rate limits could not be read for ${gap}.`)
+          : notApplicable("No rate limits were returned for the models used in the last 30 days.");
       const table = { subject: "Model", columns: ["Requests per minute", "Tokens per minute"], rows: perModel };
-      return { status: "pass", summary: `Read the rate limits for ${pluralise(ids.length, "model")} ${used ? "used in the last 30 days" : "configured in active projects"}${ids.length > listed ? `; the first ${listed} are listed` : ""}.`, evidence: fineTunes(ids), observed, table };
+      const incomplete = gap ? `; rate limits could not be read for ${gap}, so the values may be incomplete` : "";
+      if (gap) observed.push(`Not read: rate limits of ${gap}`);
+      return { status: "pass", summary: `Read the rate limits for ${pluralise(ids.length, "model")} ${used ? "used in the last 30 days" : "configured in active projects"}${ids.length > listed ? `; the first ${listed} are listed` : ""}${incomplete}.`, evidence: fineTunes(ids), observed, table };
     },
   },
   {

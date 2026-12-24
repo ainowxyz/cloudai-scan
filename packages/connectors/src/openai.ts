@@ -5,6 +5,19 @@ const BASE = "https://api.openai.com/v1/organization";
 
 type Page<T> = { data: T[]; has_more?: boolean; last_id?: string };
 
+/*
+ * Bounds for a large organization, so that a collection ends and its facts stay small enough to store in one row.
+ * What falls outside them is left unread, never kept in part (which would read as the whole), and one error per bound
+ * says what was left out.
+ */
+/** Active projects whose settings are read, seven requests each. */
+const MAX_PROJECTS_READ = 500;
+/** No further project is started once the collection has run this long. */
+const PROJECT_START_MS = 180_000;
+const MAX_API_KEYS = 3000;
+/** Different combinations of model and limits kept, across all projects. */
+const MAX_RATE_LIMITS = 3000;
+
 /** Every page, up to `maxPages` of 100. A list with more, or one that says it has more but gives no cursor, throws instead of returning part. */
 async function listAll<T>(path: string, headers: Record<string, string>, budget: RetryBudget, maxPages = 10): Promise<T[]> {
   const out: T[] = [];
@@ -43,6 +56,7 @@ export const openaiConnector: Connector<"openai"> = {
 
   async collect(creds: Credentials, now = new Date()): Promise<CollectResult<"openai">> {
     const headers = { authorization: `Bearer ${creds.secret}` };
+    const startedAt = Date.now();
     const errors: CollectResult<"openai">["errors"] = [];
     const endpoints: string[] = [];
     const budget = retryBudget();
@@ -79,6 +93,12 @@ export const openaiConnector: Connector<"openai"> = {
     let projects: OpenAIProjectFact[] | undefined;
     if (projectsRaw) {
       projects = [];
+      let active = 0;
+      let read = 0;
+      let keysKept = 0;
+      let keysLeftOut = 0;
+      let rateLimitsLeftOut = 0;
+      const rateLimitsKept = new Set<string>();
       for (const p of projectsRaw) {
         const status = p.status === "archived" || p.archived_at ? "archived" : "active";
         const base = { id: String(p.id), name: String(p.name), status, createdAt: isoFromUnix(p.created_at) ?? now.toISOString() } as const;
@@ -87,35 +107,67 @@ export const openaiConnector: Connector<"openai"> = {
           projects.push(base);
           continue;
         }
+        active++;
+        if (read >= MAX_PROJECTS_READ || Date.now() - startedAt >= PROJECT_START_MS) {
+          projects.push(base);
+          continue;
+        }
+        read++;
         const at = `/projects/${p.id}`;
-        const keys = await attempt(`GET ${at}/api_keys`, () => listAll<any>(`${at}/api_keys`, headers, budget));
-        const sas = await attempt(`GET ${at}/service_accounts`, () => listAll<any>(`${at}/service_accounts`, headers, budget));
-        const rl = await attempt(`GET ${at}/rate_limits`, () => listAll<any>(`${at}/rate_limits`, headers, budget));
-        const alerts = await attempt(`GET ${at}/spend_alerts`, () => listAll<any>(`${at}/spend_alerts`, headers, budget));
-        const limit = await attemptOrNone(`GET ${at}/spend_limit`, NO_SPEND_LIMIT, () => getJson<{ threshold_amount?: number }>(`${BASE}${at}/spend_limit`, headers, { budget }));
-        const retention = await attempt(`GET ${at}/data_retention`, () => getJson<{ type?: string }>(`${BASE}${at}/data_retention`, headers, { budget }));
-        const perms = await attemptOrNone(`GET ${at}/model_permissions`, NO_MODEL_PERMISSIONS, () => getJson<{ mode?: string; model_ids?: unknown[] }>(`${BASE}${at}/model_permissions`, headers, { budget }));
-        projects.push({
-          ...base,
-          apiKeys: keys?.map((k: any) => ({
-            id: String(k.id),
-            name: k.name ?? null,
-            createdAt: isoFromUnix(k.created_at) ?? now.toISOString(),
-            lastUsedAt: isoFromUnix(k.last_used_at),
-            ownerType: k.owner?.type === "service_account" ? "service_account" : k.owner?.type === "user" ? "user" : "unknown",
-          })),
-          serviceAccountCount: sas?.length,
-          rateLimits: rl?.map((r: any) => ({
+        // At most four requests at once: a burst of all seven is more likely to be rate limited, which leaves a setting unread.
+        const [keys, sas, rl, alerts] = await Promise.all([
+          attempt(`GET ${at}/api_keys`, () => listAll<any>(`${at}/api_keys`, headers, budget)),
+          attempt(`GET ${at}/service_accounts`, () => listAll<any>(`${at}/service_accounts`, headers, budget)),
+          attempt(`GET ${at}/rate_limits`, () => listAll<any>(`${at}/rate_limits`, headers, budget)),
+          attempt(`GET ${at}/spend_alerts`, () => listAll<any>(`${at}/spend_alerts`, headers, budget)),
+        ]);
+        const [limit, retention, perms] = await Promise.all([
+          attemptOrNone(`GET ${at}/spend_limit`, NO_SPEND_LIMIT, () => getJson<{ threshold_amount?: number }>(`${BASE}${at}/spend_limit`, headers, { budget })),
+          attempt(`GET ${at}/data_retention`, () => getJson<{ type?: string }>(`${BASE}${at}/data_retention`, headers, { budget })),
+          attemptOrNone(`GET ${at}/model_permissions`, NO_MODEL_PERMISSIONS, () => getJson<{ mode?: string; model_ids?: unknown[] }>(`${BASE}${at}/model_permissions`, headers, { budget })),
+        ]);
+        const keysFit = keysKept + (keys?.length ?? 0) <= MAX_API_KEYS;
+        if (keysFit) keysKept += keys?.length ?? 0;
+        else keysLeftOut++;
+        // The rules read each model's range of limits across projects, so repeating an entry already kept adds nothing.
+        const newRateLimits = new Map<string, NonNullable<OpenAIProjectFact["rateLimits"]>[number]>();
+        for (const r of rl ?? []) {
+          const entry = {
             model: String(r.model),
             maxRequestsPer1Minute: typeof r.max_requests_per_1_minute === "number" ? r.max_requests_per_1_minute : undefined,
             maxTokensPer1Minute: typeof r.max_tokens_per_1_minute === "number" ? r.max_tokens_per_1_minute : undefined,
-          })),
+          };
+          const same = JSON.stringify(entry);
+          if (!rateLimitsKept.has(same)) newRateLimits.set(same, entry);
+        }
+        const rateLimitsFit = rateLimitsKept.size + newRateLimits.size <= MAX_RATE_LIMITS;
+        if (rateLimitsFit) for (const same of newRateLimits.keys()) rateLimitsKept.add(same);
+        else rateLimitsLeftOut++;
+        projects.push({
+          ...base,
+          apiKeys: keysFit
+            ? keys?.map((k: any) => ({
+                id: String(k.id),
+                name: k.name ?? null,
+                createdAt: isoFromUnix(k.created_at) ?? now.toISOString(),
+                lastUsedAt: isoFromUnix(k.last_used_at),
+                ownerType: k.owner?.type === "service_account" ? "service_account" : k.owner?.type === "user" ? "user" : "unknown",
+              }))
+            : undefined,
+          serviceAccountCount: sas?.length,
+          rateLimits: rl && rateLimitsFit ? [...newRateLimits.values()] : undefined,
           spendAlertCount: alerts?.length,
           spendLimitCents: limit === NONE ? 0 : typeof limit?.threshold_amount === "number" ? limit.threshold_amount : undefined,
           dataRetention: typeof retention?.type === "string" ? retention.type : undefined,
           modelPermissions: perms === NONE ? { mode: "none", modelCount: 0 } : typeof perms?.mode === "string" ? { mode: perms.mode, modelCount: Array.isArray(perms.model_ids) ? perms.model_ids.length : 0 } : undefined,
         });
       }
+      const leftOut = (what: string, message: string) => errors.push({ endpoint: `GET /projects/{project_id}/${what}`, status: 0, message });
+      if (read < active)
+        leftOut("*", `Settings were read for ${read} of ${active} active projects. Keys, service accounts, limits, alerts, data retention and model permissions were not read for the rest: one collection reads at most ${MAX_PROJECTS_READ} projects and starts none after ${PROJECT_START_MS / 60_000} minutes.`);
+      if (keysLeftOut > 0) leftOut("api_keys", `One collection keeps at most ${MAX_API_KEYS.toLocaleString("en-US")} API keys. Active projects whose keys were left out and count as not read: ${keysLeftOut}.`);
+      if (rateLimitsLeftOut > 0)
+        leftOut("rate_limits", `One collection keeps at most ${MAX_RATE_LIMITS.toLocaleString("en-US")} different model rate limits. Active projects whose rate limits were left out and count as not read: ${rateLimitsLeftOut}.`);
     }
 
     const users = (await attempt("GET /users", () => listAll<any>("/users", headers, budget)))?.map((u: any) => ({

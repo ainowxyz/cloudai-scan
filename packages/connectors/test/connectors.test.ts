@@ -239,6 +239,110 @@ describe("openai connector", () => {
   });
 });
 
+describe("openai connector on a large organization", () => {
+  /** `active` projects, each with `keys` API keys and `limits` models. `rpm` gives a project's request limit. */
+  const organization = ({ active, keys = 1, limits = 1, rpm = () => 500 }: { active: number; keys?: number; limits?: number; rpm?: (project: number) => number }): Handler => {
+    const list = (data: unknown[]) => ({ body: { data, has_more: false } });
+    const yesterday = NOW.getTime() / 1000 - 86_400;
+    return (url) => {
+      const u = new URL(url);
+      if (u.pathname.endsWith("/organization/projects")) {
+        const from = Number(u.searchParams.get("after") ?? 0);
+        const data = Array.from({ length: Math.min(100, active - from) }, (_, i) => ({ id: `proj_${from + i}`, name: `team-service-production-${from + i}`, status: "active", created_at: 1700000000 }));
+        return { body: { data, has_more: from + data.length < active, last_id: String(from + data.length) } };
+      }
+      const [, n, endpoint] = u.pathname.match(/\/projects\/proj_(\d+)\/(\w+)$/) ?? [];
+      if (endpoint === "api_keys") return list(Array.from({ length: keys }, (_, i) => ({ id: `key_${n}_${i}_abcdefghijklmnop`, name: `deploy key for the billing service ${i}`, created_at: yesterday, last_used_at: yesterday, owner: { type: "service_account" } })));
+      if (endpoint === "rate_limits") return list(Array.from({ length: limits }, (_, i) => ({ model: `model-${i}-2026-01-01`, max_requests_per_1_minute: rpm(Number(n)), max_tokens_per_1_minute: 30000 })));
+      if (endpoint === "spend_alerts") return list([{ id: "alert" }]);
+      if (endpoint === "spend_limit") return { body: { threshold_amount: 100 } };
+      if (endpoint === "data_retention") return { body: { type: "zero_data_retention" } };
+      if (endpoint === "model_permissions") return { body: { mode: "allow_list", model_ids: ["model-0"] } };
+      return list([]);
+    };
+  };
+  const collect = () => openaiConnector.collect({ secret: "sk-admin-test" }, NOW);
+  const messages = (r: Awaited<ReturnType<typeof collect>>) => r.errors.map((e) => e.message).join("\n");
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it("reads the settings of one project a few at a time, to spare the admin API", async () => {
+    const answer = organization({ active: 2 });
+    let open = 0;
+    let most = 0;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      most = Math.max(most, ++open);
+      await new Promise((r) => setTimeout(r, 1));
+      open--;
+      return new Response(JSON.stringify(answer(String(input))!.body));
+    });
+    await collect();
+    expect(most).toBe(4);
+  });
+
+  it("keeps one copy of a rate limit that several projects share, which changes no result", async () => {
+    mockFetch(organization({ active: 3, limits: 2, rpm: (n) => (n === 2 ? 60 : 500) }));
+    const r = await collect();
+    expect(r.facts.projects!.map((p) => p.rateLimits!.length)).toEqual([2, 0, 2]);
+    const oai009 = runChecks("openai", { ...r.facts, modelsUsed30d: undefined }).find((x) => x.id === "OAI-009")!;
+    expect(oai009.observed[0]).toBe("model-0-2026-01-01: 60 to 500 requests per minute, 30,000 tokens per minute");
+    expect(r.errors).toEqual([]);
+  });
+
+  const perProjectRules = ["OAI-002", "OAI-005", "OAI-006", "OAI-008", "OAI-011"];
+
+  it("reads every project of an organization with a few hundred", async () => {
+    mockFetch(organization({ active: 230 }));
+    const r = await collect();
+    expect(r.facts.projects!.filter((p) => p.apiKeys !== undefined)).toHaveLength(230);
+    expect(r.errors).toEqual([]);
+    const results = runChecks("openai", r.facts);
+    for (const id of perProjectRules) expect(results.find((x) => x.id === id)!.status, id).not.toBe("unverifiable");
+  });
+
+  it("reads the settings of the first 500 active projects and says how many it left out", async () => {
+    const calls = mockFetch(organization({ active: 530 }));
+    const r = await collect();
+    expect(r.facts.projects).toHaveLength(530);
+    expect(r.facts.projects!.filter((p) => p.apiKeys !== undefined)).toHaveLength(500);
+    expect(r.facts.projects![500]).toEqual({ id: "proj_500", name: "team-service-production-500", status: "active", createdAt: "2023-11-14T22:13:20.000Z" });
+    expect(calls.some((c) => c.url.includes("/projects/proj_500/"))).toBe(false);
+    expect(messages(r)).toContain("Settings were read for 500 of 530 active projects");
+    const results = runChecks("openai", r.facts);
+    for (const id of perProjectRules) expect(results.find((x) => x.id === id)!.status, id).toBe("unverifiable");
+  });
+
+  it("starts no further project once the time for project settings is used up", async () => {
+    let clock = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    const answer = organization({ active: 5 });
+    mockFetch((url) => {
+      if (url.endsWith("/api_keys?limit=100")) clock += 100_000;
+      return answer(url);
+    });
+    const r = await collect();
+    expect(r.facts.projects!.filter((p) => p.apiKeys !== undefined)).toHaveLength(2);
+    expect(messages(r)).toContain("Settings were read for 2 of 5 active projects");
+    expect(r.facts.users).toEqual([]);
+  });
+
+  it("leaves whole projects unread rather than keeping part of their keys or rate limits", async () => {
+    // As many projects as one listing returns, so the size checked below is the largest there can be.
+    mockFetch(organization({ active: 1000, keys: 40, limits: 100, rpm: (n) => n }));
+    const r = await collect();
+    const projects = r.facts.projects!;
+    expect(new Set(projects.map((p) => p.apiKeys?.length))).toEqual(new Set([40, undefined]));
+    expect(projects.flatMap((p) => p.apiKeys ?? [])).toHaveLength(3000);
+    expect(new Set(projects.map((p) => p.rateLimits?.length))).toEqual(new Set([100, undefined]));
+    expect(projects.flatMap((p) => p.rateLimits ?? [])).toHaveLength(3000);
+    // D1, for one, refuses a row over 2 MB.
+    expect(JSON.stringify(r.facts).length).toBeLessThan(1_500_000);
+    expect(messages(r)).toContain("at most 3,000 API keys. Active projects whose keys were left out and count as not read: 425.");
+    expect(messages(r)).toContain("at most 3,000 different model rate limits. Active projects whose rate limits were left out and count as not read: 470.");
+    expect(runChecks("openai", r.facts).find((x) => x.id === "OAI-002")!.status).toBe("unverifiable");
+  });
+});
+
 describe("anthropic connector", () => {
   it("collects members, workspaces, keys, spend limits and models with the right headers", async () => {
     const betas: string[] = [];
