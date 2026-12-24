@@ -290,6 +290,8 @@ export interface AzureOpenAIAccountFact {
 
 export interface AzureOpenAIFacts {
   accounts?: AzureOpenAIAccountFact[];
+  /** What the accounts were listed from. The resource group's name is the customer's own, so it is not carried here. */
+  scope?: "subscription" | "resource group";
   collectedAt: string;
 }
 

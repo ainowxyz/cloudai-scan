@@ -121,7 +121,7 @@ describe("Azure OpenAI checks (AZO-001..AZO-006)", () => {
       collectedAt: "2026-12-21T00:00:00Z",
     }).get("AZO-006")!;
     expect(JSON.stringify([res.summary, res.observed, res.table])).not.toContain("contoso");
-    expect(res.observed).toEqual(["gpt-4o-mini-2024-07-18 (fine-tuned) (Standard, uksouth)"]);
+    expect(res.observed).toEqual(["gpt-4o-mini-2024-07-18 (fine-tuned) (Standard, uksouth)", "Deployments listed in the connected subscription or resource group"]);
     expect(res.table?.rows).toEqual([{ name: "gpt-4o-mini-2024-07-18 (fine-tuned)", values: ["Standard", "uksouth"] }]);
     expect(res.evidence).toEqual([`aoai-prod/claims: ${ft}`]);
   });
@@ -141,8 +141,43 @@ describe("Azure OpenAI checks (AZO-001..AZO-006)", () => {
       collectedAt: "2026-12-21T00:00:00Z",
     }).get("AZO-006")!;
     expect(res.summary).toContain("2 model deployments");
-    expect(res.observed).toEqual(["2 × gpt-4o-mini-2024-07-18 (fine-tuned) (Standard, uksouth)"]);
+    expect(res.observed).toEqual(["2 × gpt-4o-mini-2024-07-18 (fine-tuned) (Standard, uksouth)", "Deployments listed in the connected subscription or resource group"]);
     expect(res.table?.rows).toEqual([{ name: "2 × gpt-4o-mini-2024-07-18 (fine-tuned)", values: ["Standard", "uksouth"] }]);
     expect(res.evidence).toHaveLength(2);
+  });
+
+  it("names the resource group or the subscription in every result about accounts it listed", () => {
+    const weak = { ...passingAccount, disableLocalAuth: false, publicNetworkAccess: "Enabled", networkDefaultAction: null, encryptionKeySource: "Microsoft.CognitiveServices", raiPolicies: [], diagnosticLoggingEnabled: false };
+    const unread = { ...passingAccount, name: "b", disableLocalAuth: null, publicNetworkAccess: null, networkDefaultAction: null, encryptionKeySource: null, deployments: undefined, raiPolicies: undefined, diagnosticLoggingEnabled: undefined };
+    const sets = [[passingAccount], [weak], [unread], [passingAccount, unread], [{ ...passingAccount, deployments: [] }], [{ ...passingAccount, deployments: [] }, unread], []];
+    for (const scope of ["resource group", "subscription"] as const) {
+      for (const accounts of sets) {
+        for (const r of runChecks("azure-openai", { accounts, scope, collectedAt: "2026-12-21T00:00:00Z" })) {
+          expect(r.summary, r.id).toContain(`in the connected ${scope}`);
+          if (r.observed.length > 0) expect(r.observed.join("; "), r.id).toContain(`in the connected ${scope}`);
+        }
+      }
+    }
+  });
+
+  it("answers no question about gateways or retention with a network or encryption setting", () => {
+    const results = runChecks("azure-openai", { accounts: [passingAccount], collectedAt: "2026-12-21T00:00:00Z" });
+    const built = buildAnswers({ providers: ["azure-openai"], results: results.map((r) => ({ checkId: r.id, ...r })), statements: [] });
+    for (const item of ["GAI-04", "GAI-08"]) expect(built.answers.find((a) => a.id === item)!.observed, item).toEqual([]);
+  });
+
+  it("AZO-006 says which deployments are not bound to the account's region", () => {
+    const skus = ["GlobalStandard", "GlobalProvisionedManaged", "GlobalBatch", "DeveloperTier", "DataZoneStandard", "Standard"];
+    const res = byId({
+      accounts: [{ ...passingAccount, deployments: skus.map((skuName) => ({ name: skuName, modelName: "gpt-4o", modelVersion: "1", skuName, raiPolicyName: null })) }],
+      collectedAt: "2026-12-21T00:00:00Z",
+    }).get("AZO-006")!;
+    for (const sku of skus) {
+      const unbound = !sku.startsWith("DataZone") && sku !== "Standard";
+      const row = res.table!.rows.find((r) => r.values[0] === sku)!;
+      expect(row.values[1], sku).toBe(unbound ? "uksouth (may be processed in any region)" : "uksouth");
+      expect(res.observed, sku).toContain(`gpt-4o (1) (${sku}, uksouth${unbound ? ", may be processed in any region" : ""})`);
+    }
+    expect(res.limits).toContain("Data Zone");
   });
 });

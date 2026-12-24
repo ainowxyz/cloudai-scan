@@ -191,6 +191,9 @@ export const azureOpenAIConnector: Connector<"azure-openai"> = {
       const name = String(raw.name ?? "");
       const location = String(raw.location ?? "unknown");
       const props = raw.properties ?? {};
+      // An account that never set disableLocalAuth or encryption can come back without it: it then accepts keys and
+      // Microsoft manages the encryption key. Only an account returned with its properties is read that way.
+      const unset = (value: unknown) => typeof raw.properties === "object" && raw.properties !== null && value == null;
 
       const rawDeployments = await attempt(`GET ${name}/deployments`, () =>
         armListAll<any>(`${ARM_BASE}${resourceId}/deployments?api-version=${COGNITIVE_API_VERSION}`, headers, budget),
@@ -223,17 +226,17 @@ export const azureOpenAIConnector: Connector<"azure-openai"> = {
         id: resourceId,
         name,
         location,
-        disableLocalAuth: typeof props.disableLocalAuth === "boolean" ? props.disableLocalAuth : null,
+        disableLocalAuth: unset(props.disableLocalAuth) ? false : typeof props.disableLocalAuth === "boolean" ? props.disableLocalAuth : null,
         publicNetworkAccess: typeof props.publicNetworkAccess === "string" ? props.publicNetworkAccess : null,
         networkDefaultAction: typeof props.networkAcls?.defaultAction === "string" ? props.networkAcls.defaultAction : null,
-        encryptionKeySource: typeof props.encryption?.keySource === "string" ? props.encryption.keySource : null,
+        encryptionKeySource: unset(props.encryption) ? "Microsoft.CognitiveServices" : typeof props.encryption?.keySource === "string" ? props.encryption.keySource : null,
         deployments,
         raiPolicies,
         diagnosticLoggingEnabled,
       });
     }
 
-    const facts: AzureOpenAIFacts = { accounts, collectedAt: now.toISOString() };
+    const facts: AzureOpenAIFacts = { accounts, scope: parsed.resourceGroup ? "resource group" : "subscription", collectedAt: now.toISOString() };
     return { facts, errors, endpoints };
   },
 };

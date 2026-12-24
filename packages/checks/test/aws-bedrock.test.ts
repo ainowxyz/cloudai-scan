@@ -70,6 +70,20 @@ describe("AWS Bedrock checks (BDK-001..BDK-007)", () => {
     expect(res.get("BDK-006")?.status).toBe("pass");
   });
 
+  it("says when a profile's models sit in other regions than the one that was read", () => {
+    const arn = (region: string) => `arn:aws:bedrock:${region}::foundation-model/anthropic.claude-3-haiku-20240307-v1:0`;
+    const read = (modelArns: string[]) =>
+      byId({ ...passingFacts, region: "us-east-1", customModels: [], provisionedThroughputs: [], inferenceProfiles: [{ id: "ab12cd34ef56", type: "APPLICATION", modelArns }] }).get("BDK-006")!;
+
+    const across = read([arn("us-east-1"), arn("us-west-2")]);
+    expect(across.observed?.[0]).toContain("in us-east-1, may be processed in other regions");
+    expect(across.table?.rows[0]?.values[1]).toBe("us-east-1, may use other regions");
+
+    const local = read([arn("us-east-1")]);
+    expect(local.observed?.[0]).not.toContain("other regions");
+    expect(local.table?.rows[0]?.values[1]).toBe("us-east-1");
+  });
+
   // Facts saved before the list was narrowed to the account's own profiles also hold AWS's cross-region ones.
   it("counts only application inference profiles, whatever the saved facts hold", () => {
     const systemOnly = byId({ ...passingFacts, customModels: [], provisionedThroughputs: [], inferenceProfiles: [{ id: "us.anthropic.claude", type: "SYSTEM_DEFINED" }] });
@@ -157,7 +171,7 @@ describe("AWS Bedrock checks (BDK-001..BDK-007)", () => {
       `1 custom model on ${titan} in us-east-1`,
       "1 custom model in us-east-1",
       `1 provisioned throughput on ${titan} in us-east-1`,
-      `2 application inference profiles on ${haiku} in us-east-1`,
+      `2 application inference profiles on ${haiku} in us-east-1, may be processed in other regions`,
     ]);
     // Each row name is different: a page that lists them keys the rows by name.
     expect(res.table).toEqual({
@@ -167,7 +181,7 @@ describe("AWS Bedrock checks (BDK-001..BDK-007)", () => {
         { name: `Custom model on ${titan}`, values: ["1", "us-east-1"] },
         { name: "Custom model, foundation model not shown", values: ["1", "us-east-1"] },
         { name: `Provisioned throughput on ${titan}`, values: ["1", "us-east-1"] },
-        { name: `Application inference profile on ${haiku}`, values: ["2", "us-east-1"] },
+        { name: `Application inference profile on ${haiku}`, values: ["2", "us-east-1, may use other regions"] },
       ],
     });
     for (const own_ of ["contoso-claims", "contoso-pt", "contoso-finetune", "123456789012"]) expect(res.evidence.join(" ")).toContain(own_);
@@ -218,5 +232,33 @@ describe("AWS Bedrock checks (BDK-001..BDK-007)", () => {
     expect([status("BDK-002"), status("BDK-007")]).toEqual(["fail", "not_applicable"]);
     const built = buildAnswers({ providers: ["aws-bedrock"], results: results.map((r) => ({ checkId: r.id, ...r })), statements: [] });
     expect(built.answers.find((a) => a.id === "GAI-09")!.observed).toEqual([]);
+  });
+
+  it("names the region in every result about what it read there", () => {
+    const region = "eu-central-1";
+    const none = { guardrails: [], customModels: [], customizationJobs: [], inferenceProfiles: [], provisionedThroughputs: [] };
+    const bare = { ...passingFacts.guardrails![0]!, hasContentFilter: false, hasPromptAttackFilter: false, hasTopicPolicy: false, hasSensitiveInfoFilter: false, hasKmsKey: false };
+    const sets: Partial<AwsBedrockFacts>[] = [
+      passingFacts,
+      { ...none, invocationLogging: { s3Enabled: false, cloudWatchEnabled: false, textDataDeliveryEnabled: null } },
+      { guardrails: [bare], customModels: [{ name: "m", baseModelArn: null, hasKmsKey: false }], customizationJobs: [] },
+      { guardrails: [], guardrailsUnreadableCount: 1, customModels: [{ name: "m", baseModelArn: null, hasKmsKey: null }], customizationJobs: [] },
+      { customModels: [] },
+    ];
+    for (const facts of sets) {
+      for (const r of runChecks("aws-bedrock", { ...facts, region, collectedAt: "2026-12-21T00:00:00Z" })) {
+        // A list that could not be read at all says so, and claims nothing about the region.
+        if (r.summary.includes("could not be read with this IAM credential")) continue;
+        expect(r.summary, r.id).toContain(region);
+        expect(r.summary, r.id).not.toMatch(/this (AWS )?region/);
+        if (r.observed.length > 0) expect(r.observed.join("; "), r.id).toContain(region);
+      }
+    }
+  });
+
+  it("answers no question about gateways or retention with an encryption or network setting", () => {
+    const results = runChecks("aws-bedrock", passingFacts);
+    const built = buildAnswers({ providers: ["aws-bedrock"], results: results.map((r) => ({ checkId: r.id, ...r })), statements: [] });
+    for (const item of ["GAI-04", "GAI-08"]) expect(built.answers.find((a) => a.id === item)!.observed, item).toEqual([]);
   });
 });
