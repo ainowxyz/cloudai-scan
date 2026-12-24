@@ -70,6 +70,17 @@ describe("openai", () => {
     expect(published).not.toMatch(/\$|5000/);
   });
 
+  it("says how many projects' rate limits and spend limits were not read", () => {
+    const f = openai({ orgSpendLimitCents: 0, projects: [project({ spendLimitCents: 100 }), project({ id: "p2", rateLimits: undefined, spendLimitCents: undefined })] });
+    expect(status(f, "OAI-009").summary).toBe("Read the rate limits for 1 model used in the last 30 days; rate limits could not be read for 1 of 2 active projects, so the values may be incomplete.");
+    expect(status(f, "OAI-009").observed.at(-1)).toBe("Not read: rate limits of 1 of 2 active projects");
+    expect(status(f, "OAI-004").summary).toBe("Spend limits could not be read for 1 active project.");
+    // With nothing matching in the projects read, the others may still hold limits for the models used.
+    expect(status({ ...f, modelsUsed30d: ["gpt-9"] }, "OAI-009").status).toBe("unverifiable");
+    // With no model used at all, a project not read cannot hide anything.
+    expect(status({ ...f, modelsUsed30d: [] }, "OAI-009").status).toBe("not_applicable");
+  });
+
   it("flags stale and user-owned keys with remediation", () => {
     const f = openai({ projects: [project({ apiKeys: [{ id: "k2", name: "old", createdAt: "2025-01-01T00:00:00Z", lastUsedAt: "2026-01-01T00:00:00Z", ownerType: "user" }] })] });
     expect(status(f, "OAI-002").status).toBe("fail");

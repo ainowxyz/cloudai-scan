@@ -21,7 +21,7 @@ Repository /work/app (14 relevant files, 1 wrangler configs)  score 40/100  (2 p
 | Rule | Severity | Finds |
 |---|---|---|
 | REPO-001 | high | direct calls to `api.openai.com`, `api.anthropic.com`, Gemini, Mistral, Cohere, OpenRouter, Groq… that bypass AI Gateway |
-| REPO-002 | medium | provider SDKs (`openai`, `@anthropic-ai/sdk`, `@google/genai`…) with no gateway base URL in the file |
+| REPO-002 | medium | provider SDKs (`openai`, `@anthropic-ai/sdk`, `@google/genai`, the Vercel AI SDK's provider packages such as `@ai-sdk/openai`, Python `anthropic`, `google.genai`, `mistralai`…) with no gateway base URL in the file |
 | REPO-003 | low | `env.AI.run()` without a gateway id |
 | REPO-004 | high | provider keys committed as plaintext `vars` |
 | REPO-005 | medium | MCP server code with no Access or OAuth check anywhere in the repo |
@@ -68,7 +68,7 @@ export CLOUDFLARE_ACCOUNT_ID=…
 node packages/cli/bin/cloudai-scan.mjs account
 ```
 
-Token scope (all read): **Account** Workers Scripts, AI Gateway, Account Analytics, Access: Apps and Policies. **Zone (all zones)** Zone, Workers Routes, Zone WAF, API Gateway, Bot Management. Anything the token cannot read shows up as *not readable* with the endpoint named.
+Token scope (all read): **Account** Workers Scripts, AI Gateway, Account Analytics, Access: Apps and Policies. **Zone (all zones)** Zone, Workers Routes, Zone WAF, API Gateway, Bot Management. With `--skip-gateway`, AI Gateway and Account Analytics are not needed. Anything the token cannot read shows up as *not readable* with the endpoint named.
 
 The connectors can only send `GET` requests to `api.openai.com/v1/organization`, `api.anthropic.com/v1/organizations`, `api.cloudflare.com/client/v4`, `management.azure.com` (CognitiveServices accounts, deployments, raiPolicies and diagnosticSettings), and `bedrock.<region>.amazonaws.com`, plus two restricted `POST`s: Cloudflare's read-only GraphQL analytics query and Microsoft Entra ID's `client_credentials` token exchange for `management.azure.com`. Any other request throws before it leaves (`assertReadOnly` in `packages/connectors/src/types.ts`), and credentials are redacted from error text.
 
@@ -79,6 +79,8 @@ The connectors can only send `GET` requests to `api.openai.com/v1/organization`,
 ```
 
 `--fail-on high|medium|low|none` sets the exit-code threshold; `--json` prints machine-readable output.
+
+Exit code 1 means a check failed at or above the threshold. It comes before exit code 2, so it does not say that both parts of an account were read; the output shows what was not. Exit code 2 means the scan could not run, or `account` could settle no check for the AI Gateway or for the account inventory, for example because the token is invalid, expired or missing permissions. `--fail-on none` does not turn that into a success. For a token that only reads AI Gateway, add `--only-gateway`. To scan the account without AI Gateway, for example with a token that cannot read it, add `--skip-gateway`: AI Gateway is not read and its checks are not run, and the report says it was not scanned.
 
 ## Why
 

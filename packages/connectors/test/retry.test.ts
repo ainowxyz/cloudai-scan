@@ -231,6 +231,20 @@ describe("a whole collection against a provider that keeps failing", () => {
     expect(seconds()).toBeLessThanOrEqual(atMost);
   });
 
+  // These three are single requests, not lists. Each project's must draw on the collection's time too.
+  it.each(["spend_limit", "data_retention", "model_permissions"])("takes the repeats of a project's %s from the same time", async (setting) => {
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/projects?")) return projects(2);
+      return url.includes("/projects/") && url.endsWith(`/${setting}`) ? failed(429, { "retry-after": "20" }) : list([]);
+    });
+    const r = await settle(openaiConnector.collect({ secret: "sk-admin-test" }, NOW));
+    if (r instanceof Error) throw r;
+    expect(r.errors.map((e) => e.endpoint)).toEqual([`GET /projects/proj_0/${setting}`, `GET /projects/proj_1/${setting}`]);
+    // One wait of 20 seconds fits in that time. With a count of its own, each project would wait twice.
+    expect(seconds()).toBe(20);
+  });
+
   const UUID = "11111111-1111-1111-1111-111111111111";
   const cf = (result: unknown) => new Response(JSON.stringify({ result }), { status: 200 });
 
