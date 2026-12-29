@@ -253,3 +253,34 @@ describe("azureOpenAIConnector verify and collect", () => {
     expect((await collectAccounts([], { ...CREDS, accountId: `${TENANT}/${SUB}` })).facts.scope).toBe("subscription");
   });
 });
+
+describe("the Azure resource group name", () => {
+  it.each([".", "..", "rg-ai."])("is refused when it is %j", (name) => {
+    expect(parseAzureCredentials({ ...CREDS, accountId: `${TENANT}/${SUB}/${name}` })).toEqual({ error: "Resource group name contains unsupported characters." });
+  });
+
+  it("can have a period inside", () => {
+    expect(parseAzureCredentials({ ...CREDS, accountId: `${TENANT}/${SUB}/rg.ai` })).toMatchObject({ resourceGroup: "rg.ai" });
+  });
+});
+
+describe("what a failed Azure sign-in reports", () => {
+  const secret = "made~up+secret/value=";
+  const creds = { ...CREDS, secret: `${CLIENT}:${secret}` };
+  const inFormBody = "made%7Eup%2Bsecret%2Fvalue%3D";
+
+  it("leaves out the client secret, as typed and as the request body writes it", async () => {
+    vi.stubGlobal("fetch", async (_input: unknown, init?: RequestInit) => new Response(JSON.stringify({ message: `bad secret ${secret} in ${String(init?.body)}` }), { status: 401 }));
+    const { errors } = await azureOpenAIConnector.collect(creds);
+    expect(errors[0]!.message).toContain("bad secret [redacted] in ");
+    expect(errors[0]!.message).toContain("client_secret=[redacted]");
+    expect(errors[0]!.message).not.toContain(secret);
+    expect(errors[0]!.message).not.toContain(inFormBody);
+  });
+
+  it("does not quote an answer that is not JSON", async () => {
+    vi.stubGlobal("fetch", async () => new Response(`${secret} is not JSON`, { status: 200 }));
+    const { errors } = await azureOpenAIConnector.collect(creds);
+    expect(errors.map((e) => e.message)).toEqual(["The response was not valid JSON."]);
+  });
+});

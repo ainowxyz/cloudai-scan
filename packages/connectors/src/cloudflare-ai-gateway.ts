@@ -1,4 +1,5 @@
 import type { AIGatewayFact, AIGatewayFacts } from "@cloudaisecurity/checks";
+import { cloudflareAccountId } from "./cloudflare-account.js";
 import { cloudflareListAll, getJson, ProviderHttpError, retryBudget, type CollectResult, type Connector, type Credentials, type VerifyResult, verifyFailure } from "./types.js";
 
 const API = "https://api.cloudflare.com/client/v4";
@@ -16,12 +17,13 @@ export const cloudflareAiGatewayConnector: Connector<"cloudflare-ai-gateway"> = 
   },
 
   async verify(creds: Credentials): Promise<VerifyResult> {
-    if (!creds.accountId) return { ok: false, permissions: [], reason: "refused", error: "Account ID is required." };
+    const accountId = cloudflareAccountId(creds.accountId);
+    if (!accountId) return { ok: false, permissions: [], reason: "refused", error: "Account ID is required." };
     const headers = { authorization: `Bearer ${creds.secret}` };
     try {
       const v = await getJson<{ result: { status: string } }>(`${API}/user/tokens/verify`, headers);
       if (v.result.status !== "active") return { ok: false, permissions: [], reason: "refused", error: `Token status is ${v.result.status}.` };
-      await getJson<CfList<unknown>>(`${API}/accounts/${creds.accountId}/ai-gateway/gateways?per_page=1`, headers);
+      await getJson<CfList<unknown>>(`${API}/accounts/${encodeURIComponent(accountId)}/ai-gateway/gateways?per_page=1`, headers);
       return { ok: true, permissions: ["ai-gateway:read"] };
     } catch (e) {
       return verifyFailure("Cloudflare", e, (status) => (status === 403 ? "Token lacks AI Gateway Read on this account." : undefined));
@@ -29,8 +31,11 @@ export const cloudflareAiGatewayConnector: Connector<"cloudflare-ai-gateway"> = 
   },
 
   async collect(creds: Credentials, now = new Date()): Promise<CollectResult<"cloudflare-ai-gateway">> {
+    const acct = cloudflareAccountId(creds.accountId);
+    if (!acct) return { facts: { collectedAt: now.toISOString() }, errors: [{ endpoint: "credentials", status: 400, message: "Account ID is required." }], endpoints: ["credentials"] };
     const headers = { authorization: `Bearer ${creds.secret}` };
-    const acct = creds.accountId!;
+    // Encoded for paths, so that whatever was entered as the ID stays one part of each. The query takes it as it is.
+    const acctPath = encodeURIComponent(acct);
     const errors: CollectResult<"cloudflare-ai-gateway">["errors"] = [];
     const endpoints: string[] = [];
     const budget = retryBudget();
@@ -44,12 +49,12 @@ export const cloudflareAiGatewayConnector: Connector<"cloudflare-ai-gateway"> = 
       }
     };
 
-    const list = await attempt("GET /ai-gateway/gateways", () => cloudflareListAll<any>(`${API}/accounts/${acct}/ai-gateway/gateways`, headers, 50, 20, budget));
+    const list = await attempt("GET /ai-gateway/gateways", () => cloudflareListAll<any>(`${API}/accounts/${acctPath}/ai-gateway/gateways`, headers, 50, 20, budget));
     let gateways: AIGatewayFact[] | undefined;
     if (list) {
       gateways = [];
       for (const g of list) {
-        const keys = await attempt(`GET /ai-gateway/gateways/${g.id}/provider_configs`, () => getJson<CfList<unknown>>(`${API}/accounts/${acct}/ai-gateway/gateways/${g.id}/provider_configs?per_page=1`, headers, { budget }));
+        const keys = await attempt(`GET /ai-gateway/gateways/${g.id}/provider_configs`, () => getJson<CfList<unknown>>(`${API}/accounts/${acctPath}/ai-gateway/gateways/${g.id}/provider_configs?per_page=1`, headers, { budget }));
         const count = (o: unknown) => (o && typeof o === "object" ? Object.keys(o).length : 0);
         // Optional settings that are absent from the gateway object are not configured.
         gateways.push({

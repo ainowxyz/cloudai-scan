@@ -33,6 +33,22 @@ async function listAll<T>(path: string, headers: Record<string, string>, budget:
   throw incompleteList(path.split("?")[0]!);
 }
 
+type UsageBucket = { results: { model?: string | null }[] };
+
+/** The usage endpoints page by `next_page`. Throws like listAll when it stops before the end. */
+async function listBuckets(path: string, headers: Record<string, string>, budget: RetryBudget, maxPages = 10): Promise<UsageBucket[]> {
+  const out: UsageBucket[] = [];
+  let page: string | null | undefined;
+  for (let i = 0; i < maxPages; i++) {
+    const res = await getJson<{ data?: UsageBucket[]; next_page?: string | null; has_more?: boolean }>(`${BASE}${path}${page ? `&page=${encodeURIComponent(page)}` : ""}`, headers, { budget });
+    out.push(...(res.data ?? []));
+    if (res.has_more === false || (!res.next_page && res.has_more !== true)) return out;
+    if (!res.next_page) break;
+    page = res.next_page;
+  }
+  throw incompleteList(path.split("?")[0]!);
+}
+
 export const openaiConnector: Connector<"openai"> = {
   provider: "openai",
   credentialGuide: {
@@ -189,12 +205,10 @@ export const openaiConnector: Connector<"openai"> = {
     const orgAlerts = await attemptOrNone("GET /spend_alerts", NO_SPEND_ALERTS, () => listAll<any>("/spend_alerts", headers, budget));
 
     const usageOf = (kind: "completions" | "embeddings") =>
-      attempt(`GET /usage/${kind}`, () =>
-        getJson<{ data: { results: { model?: string | null }[] }[] }>(`${BASE}/usage/${kind}?start_time=${daysAgoUnix(30, now)}&bucket_width=1d&group_by=model&limit=31`, headers, { budget }),
-      );
+      attempt(`GET /usage/${kind}`, () => listBuckets(`/usage/${kind}?start_time=${daysAgoUnix(30, now)}&bucket_width=1d&group_by=model&limit=31`, headers, budget));
     const completions = await usageOf("completions");
     const embeddings = await usageOf("embeddings");
-    const models = (u: typeof completions) => (u?.data ?? []).flatMap((b) => (b.results ?? []).map((r) => r.model).filter((m): m is string => !!m));
+    const models = (buckets: typeof completions) => (buckets ?? []).flatMap((b) => (b.results ?? []).map((r) => r.model).filter((m): m is string => !!m));
     // Each usage type read adds its models. One that could not be read is named, so the list is not taken as complete.
     const modelsUsed30d = completions || embeddings ? [...new Set([...models(completions), ...models(embeddings)])] : undefined;
     const modelsUsed30dUnread = modelsUsed30d && (!completions || !embeddings) ? [...(completions ? [] : ["completions"]), ...(embeddings ? [] : ["embeddings"])] : undefined;

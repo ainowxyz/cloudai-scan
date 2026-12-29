@@ -29,7 +29,8 @@ export function parseAzureCredentials(creds: Credentials): ParsedAzureCreds | { 
   if (!UUID_RE.test(tenantId!) || !UUID_RE.test(subscriptionId!)) {
     return { error: "Tenant ID and Subscription ID must be valid Azure GUIDs." };
   }
-  if (resourceGroup !== undefined && !RG_RE.test(resourceGroup)) {
+  // Azure allows no name that ends in a period, and "." or ".." would not stay one part of a path.
+  if (resourceGroup !== undefined && (!RG_RE.test(resourceGroup) || resourceGroup.endsWith("."))) {
     return { error: "Resource group name contains unsupported characters." };
   }
 
@@ -56,7 +57,8 @@ async function fetchArmToken(parsed: ParsedAzureCreds, budget?: RetryBudget): Pr
   const res = await getJson<{ access_token?: string }>(
     `https://login.microsoftonline.com/${encodeURIComponent(parsed.tenantId)}/oauth2/v2.0/token`,
     { "content-type": "application/x-www-form-urlencoded" },
-    { method: "POST", body, budget },
+    // The secret as it is, and as the form body writes it.
+    { method: "POST", body, budget, secrets: [parsed.clientSecret, new URLSearchParams({ s: parsed.clientSecret }).toString().slice(2)] },
   );
   if (!res.access_token) {
     throw new ProviderHttpError("POST /oauth2/v2.0/token", 401, "Microsoft Entra ID did not return an access token.");

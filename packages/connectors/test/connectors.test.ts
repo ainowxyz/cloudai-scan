@@ -68,7 +68,7 @@ describe("request deadline", () => {
     try {
       vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
         const url = String(input);
-        if (url.includes("/users")) return { ok: true, status: 200, statusText: "OK", json: () => new Promise(() => {}) } as unknown as Response;
+        if (url.includes("/users")) return new Response(new ReadableStream(), { status: 200 });
         return new Response(JSON.stringify({ error: { message: "no route" } }), { status: 404 });
       });
       const pending = getJson("https://api.openai.com/v1/organization/users", { authorization: "Bearer sk-admin-test" }, undefined, 1000);
@@ -214,6 +214,32 @@ describe("openai connector", () => {
     const e = await openaiConnector.collect({ secret: "sk-admin-test" }, NOW);
     expect(e.facts.modelsUsed30d).toEqual(["text-embedding-3-large"]);
     expect(e.facts.modelsUsed30dUnread).toEqual(["completions"]);
+  });
+
+  it("reads every page of model usage", async () => {
+    mockFetch((url) => {
+      if (!url.includes("/usage/completions")) return url.includes("/usage/") ? { body: { data: [] } } : undefined;
+      if (url.endsWith("&page=second%2Fpage")) return { body: { data: [{ results: [{ model: "gpt-5.5-mini" }] }], has_more: false } };
+      return { body: { data: [{ results: [{ model: "gpt-5.5" }] }], has_more: true, next_page: "second/page" } };
+    });
+    const r = await openaiConnector.collect({ secret: "sk-admin-test" }, NOW);
+    expect(r.facts.modelsUsed30d).toEqual(["gpt-5.5", "gpt-5.5-mini"]);
+    expect(r.facts.modelsUsed30dUnread).toBeUndefined();
+  });
+
+  it.each([
+    ["gives no cursor for the next page", { has_more: true }, 1],
+    ["never reaches the last page", { has_more: true, next_page: "again" }, 10],
+  ])("names a usage type as unread when it %s", async (_name, more, requests) => {
+    const calls = mockFetch((url) => {
+      if (url.includes("/usage/completions")) return { body: { data: [{ results: [{ model: "gpt-5.5" }] }], ...more } };
+      return url.includes("/usage/embeddings") ? { body: { data: [] } } : undefined;
+    });
+    const r = await openaiConnector.collect({ secret: "sk-admin-test" }, NOW);
+    expect(r.facts.modelsUsed30d).toEqual([]);
+    expect(r.facts.modelsUsed30dUnread).toEqual(["completions"]);
+    expect(r.errors.find((e) => e.endpoint === "GET /usage/completions")?.message).toMatch(/has more items than this scan reads/);
+    expect(calls.filter((c) => c.url.includes("/usage/completions"))).toHaveLength(requests);
   });
 
   it("missing permission leaves facts undefined, never empty", async () => {
@@ -502,6 +528,121 @@ describe("cloudflare ai gateway connector", () => {
     const r = await cloudflareAiGatewayConnector.collect({ secret: "cf-token-value", accountId: "acct" }, NOW);
     expect(r.facts.gateways!.map((g) => g.id)).toEqual(["gw1", "gw2"]);
     expect(calls.filter((c) => /\/ai-gateway\/gateways\?/.test(c.url)).length).toBe(2);
+  });
+});
+
+describe("the Cloudflare account ID", () => {
+  // Typed by a person, so it can hold characters that mean something in a URL.
+  const creds = { secret: "cf-token-value", accountId: "ab/cd?e#f" };
+
+  it("is sent as one part of each request path, and unchanged in the analytics query", async () => {
+    const queried: string[] = [];
+    const calls = mockFetch((url, init) => {
+      if (url.endsWith("/user/tokens/verify")) return { body: { result: { status: "active" } } };
+      if (url.endsWith("/graphql")) queried.push(JSON.parse(String(init?.body)).variables.acct);
+      if (url.includes("/ai-gateway/gateways?page=")) return { body: { success: true, result: [{ id: "gw1" }] } };
+      if (url.endsWith("/workers/scripts")) return { body: { success: true, result: [{ id: "api" }] } };
+      return { body: { success: true, result: [] } };
+    });
+    for (const connector of [cloudflareAccountConnector, cloudflareAiGatewayConnector]) {
+      await connector.verify(creds);
+      await connector.collect(creds, NOW);
+    }
+    const paths = calls.map((c) => c.url.replace("https://api.cloudflare.com/client/v4", "")).filter((path) => path !== "/user/tokens/verify" && path !== "/graphql");
+    const id = "ab%2Fcd%3Fe%23f";
+    expect(paths).toEqual([
+      `/accounts/${id}/workers/scripts`,
+      `/accounts/${id}/workers/scripts`,
+      `/accounts/${id}/workers/domains`,
+      `/accounts/${id}/workers/scripts/api/settings`,
+      `/accounts/${id}/workers/scripts/api/subdomain`,
+      `/zones?account.id=${id}&page=1&per_page=50`,
+      `/accounts/${id}/access/apps?page=1&per_page=100`,
+      `/accounts/${id}/ai-gateway/gateways?per_page=1`,
+      `/accounts/${id}/ai-gateway/gateways?page=1&per_page=50`,
+      `/accounts/${id}/ai-gateway/gateways/gw1/provider_configs?per_page=1`,
+    ]);
+    expect(queried).toEqual([creds.accountId]);
+  });
+
+  it("is sent without the spaces and line break around it", async () => {
+    const queried: string[] = [];
+    const calls = mockFetch((url, init) => {
+      if (url.endsWith("/user/tokens/verify")) return { body: { result: { status: "active" } } };
+      if (url.endsWith("/graphql")) queried.push(JSON.parse(String(init?.body)).variables.acct);
+      return { body: { success: true, result: [] } };
+    });
+    for (const connector of [cloudflareAccountConnector, cloudflareAiGatewayConnector]) {
+      await connector.verify({ ...creds, accountId: " acct\r\n" });
+      await connector.collect({ ...creds, accountId: " acct\r\n" }, NOW);
+    }
+    const scoped = calls.map((c) => c.url).filter((url) => !url.endsWith("/user/tokens/verify") && !url.endsWith("/graphql"));
+    expect(scoped.length).toBeGreaterThan(0);
+    for (const url of scoped) expect(url).toMatch(/\/accounts\/acct\/|\?account\.id=acct&/);
+    expect(queried).toEqual(["acct"]);
+  });
+
+  it.each([undefined, "", " \n", ".", " .. ", "a\ud800"])("sends nothing when it is %j", async (accountId) => {
+    const calls = mockFetch(() => ({ body: { result: { status: "active" } } }));
+    for (const connector of [cloudflareAccountConnector, cloudflareAiGatewayConnector]) {
+      expect(await connector.verify({ ...creds, accountId })).toMatchObject({ ok: false, reason: "refused", error: "Account ID is required." });
+      const r = await connector.collect({ ...creds, accountId }, NOW);
+      expect(r.errors).toEqual([{ endpoint: "credentials", status: 400, message: "Account ID is required." }]);
+      expect(readNothing(r)).toBe(true);
+    }
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("the size of an answer", () => {
+  const url = "https://api.openai.com/v1/organization/users";
+
+  /** Answers with 64 KiB pieces of white space, 25 MiB of them unless the reader stops first. */
+  function answerAtLength(status: number, statusText: string) {
+    const seen = { requests: 0, pieces: 0, stopped: false };
+    vi.stubGlobal("fetch", async () => {
+      seen.requests++;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (++seen.pieces > 400) return controller.close();
+          controller.enqueue(new Uint8Array(64 * 1024).fill(32));
+        },
+        cancel() {
+          seen.stopped = true;
+        },
+      });
+      return new Response(body, { status, statusText });
+    });
+    return seen;
+  }
+
+  it("stops reading past 10 MiB, reports it with the status, and does not ask again", async () => {
+    const seen = answerAtLength(200, "OK");
+    await expect(getJson(url, {})).rejects.toMatchObject({ status: 200, message: "The response is larger than 10 MiB, so it was not read." });
+    expect(seen.stopped).toBe(true);
+    expect(seen.pieces).toBeLessThan(170);
+    expect(seen.requests).toBe(1);
+  });
+
+  it("stops reading an error answer past 64 KiB and keeps its status", async () => {
+    const seen = answerAtLength(403, "Forbidden");
+    await expect(getJson(url, {})).rejects.toMatchObject({ status: 403, message: "Forbidden" });
+    expect(seen.stopped).toBe(true);
+    expect(seen.pieces).toBeLessThan(5);
+  });
+
+  it("reads a long answer whole, with a character split between two pieces", async () => {
+    const value = { name: "é".repeat(100_000) };
+    const bytes = new TextEncoder().encode(JSON.stringify(value));
+    // An odd piece length cuts some of the two-byte characters in half.
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let at = 0; at < bytes.length; at += 999) controller.enqueue(bytes.slice(at, at + 999));
+        controller.close();
+      },
+    });
+    vi.stubGlobal("fetch", async () => new Response(body, { status: 200 }));
+    expect(await getJson(url, {})).toEqual(value);
   });
 });
 
