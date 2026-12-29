@@ -189,6 +189,29 @@ const CREDENTIAL_HEADERS = ["authorization", "x-api-key", "x-amz-security-token"
 /** A character fetch refuses to send in a header value. `Headers` itself takes most control characters. */
 const UNSENDABLE = /[^\t\x20-\x7e\x80-\xff]/;
 
+/** The most of an answer, and of an error answer, that is read. */
+const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
+const MAX_ERROR_BYTES = 64 * 1024;
+
+/** The body as text, or undefined once it runs past `maxBytes`. The rest is then not read. */
+async function readCapped(res: Response, maxBytes: number): Promise<string | undefined> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    bytes += value.byteLength;
+    if (bytes > maxBytes) {
+      void reader.cancel().catch(() => {});
+      return undefined;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
 /** How long one try of a request may take, from sending it to the end of its body. */
 export const REQUEST_TIMEOUT_MS = 30_000;
 
@@ -252,10 +275,11 @@ function pause(ms: number, signal?: AbortSignal | null): Promise<void> {
  * fetch wrapper: JSON in/out, allow-listed and read-only, never logs headers, maps non-2xx to ProviderHttpError with redacted text.
  * The response and its body must both arrive within `timeoutMs`. A rate limit, a server error, a broken connection or
  * a timeout is tried again after a short wait (see retryDelay), within `init.budget` when one is given; what still fails
- * is an unreadable endpoint like any other.
+ * is an unreadable endpoint like any other. `init.secrets` names credentials sent in the body, to be removed from error
+ * text like those in the headers.
  */
-export async function getJson<T>(url: string, headers: Record<string, string>, init?: RequestInit & { budget?: RetryBudget }, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
-  const { budget, ...options } = init ?? {};
+export async function getJson<T>(url: string, headers: Record<string, string>, init?: RequestInit & { budget?: RetryBudget; secrets?: string[] }, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
+  const { budget, secrets: bodySecrets = [], ...options } = init ?? {};
   const method = (init?.method ?? "GET").toUpperCase();
   assertReadOnly(url, method);
   if (method === "POST") {
@@ -276,7 +300,7 @@ export async function getJson<T>(url: string, headers: Record<string, string>, i
   }
   // Left to fetch, this would look like a broken connection and be tried again.
   if (Object.values(sent).some((value) => UNSENDABLE.test(value))) throw new UnsendableCredentialError();
-  const secrets = CREDENTIAL_HEADERS.map((name) => sent[name]?.replace(/^Bearer\s+/i, ""));
+  const secrets = [...CREDENTIAL_HEADERS.map((name) => sent[name]?.replace(/^Bearer\s+/i, "")), ...bodySecrets];
   const endpoint = redact(url.split("?")[0]!, ...secrets);
   const send = async (limitMs: number): Promise<T> => {
     const controller = new AbortController();
@@ -296,14 +320,22 @@ export async function getJson<T>(url: string, headers: Record<string, string>, i
       if (!res.ok) {
         let msg = res.statusText;
         try {
-          const body = (await res.json()) as any;
+          const body = JSON.parse((await readCapped(res, MAX_ERROR_BYTES)) ?? "") as any;
           msg = body?.error?.message ?? body?.errors?.[0]?.message ?? body?.message ?? msg;
         } catch {
           /* ignore */
         }
         throw new ProviderHttpError(endpoint, res.status, redact(String(msg), ...secrets).slice(0, 300), retryAfterMs(res.headers.get("retry-after")));
       }
-      return (await res.json()) as T;
+      const text = await readCapped(res, MAX_RESPONSE_BYTES);
+      if (text === undefined) throw new ProviderHttpError(endpoint, res.status, `The response is larger than ${MAX_RESPONSE_BYTES / 1024 / 1024} MiB, so it was not read.`);
+      try {
+        return JSON.parse(text) as T;
+      } catch {
+        // The parser's message quotes the answer, which can carry a credential. Still a SyntaxError: retryDelay does not
+        // ask again for one.
+        throw new SyntaxError("The response was not valid JSON.");
+      }
     };
     try {
       return await Promise.race([request(), deadline]);

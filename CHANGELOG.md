@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Connectors: both Cloudflare connectors encode the account ID where it goes into a request path, and leave out spaces and line breaks around it. An ID made of letters and digits is sent as before.
+- Connectors: a Cloudflare account ID that is empty, ".", ".." or not well-formed text is not sent. It is reported as "Account ID is required."
+- Connectors: an Azure resource group name that ends in a period is refused. Azure allows no such name.
+- Connectors: OpenAI model usage is read page by page. A usage list that says it has more and cannot be read to its end, within 10 pages, is named as unread; only its first page was read before. OAI-009 and OAI-010 results can differ for an account whose usage spans more than one page. No rule changed.
+- Connectors: an answer is read up to 10 MiB, and an error answer up to 64 KiB. A larger answer is recorded as an error and is not asked for again; a larger error answer keeps its status.
+- Connectors: an answer that is not JSON is reported as "The response was not valid JSON.", without the parser's message, which quoted part of the answer.
+- Connectors: the Azure client secret is removed from the error messages of the sign-in request. `getJson` takes a `secrets` option for credentials sent in a request body.
+
 ## 2026.12.9
 
 Rules version 2026.12.9. Results can change for AZO-001, AZO-003, BDK-002, BDK-003, BDK-004, BDK-006, WRK-004, ZONE-001, ZONE-002, REPO-002, REPO-005, OAI-002 to OAI-006, OAI-008, OAI-009 and OAI-011, and BDK-007 is new. (2026.12.2 added Azure OpenAI, AZO-001 to AZO-006, and AWS Bedrock, BDK-001 to BDK-006.)

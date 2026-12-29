@@ -12,6 +12,16 @@ const MAX_WORKERS = 200;
 const ENFORCING_ACTIONS = new Set(["block", "challenge", "js_challenge", "managed_challenge"]);
 
 /**
+ * The account ID as it is used, without the spaces or line break a paste or an env file can leave around it. Undefined
+ * when it cannot be written as one part of a path: nothing, "." or "..", or half of a surrogate pair. Not a check of the
+ * ID's format.
+ */
+export function cloudflareAccountId(typed: string | undefined): string | undefined {
+  const id = (typed ?? "").trim();
+  return id === "" || id === "." || id === ".." || /\p{Surrogate}/u.test(id) ? undefined : id;
+}
+
+/**
  * Inventory of AI-related surfaces in a Cloudflare account: Workers (bindings, secret names, routes),
  * zones (LLM-labelled operations, rate limiting and custom rules, Bot Fight Mode) and Access hostnames.
  * Needs: Workers Scripts Read, Workers Routes Read, Zone Read, Zone WAF Read, API Gateway Read, Access: Apps and Policies Read.
@@ -27,10 +37,11 @@ export const cloudflareAccountConnector: Connector<"cloudflare-account"> = {
   },
 
   async verify(creds: Credentials): Promise<VerifyResult> {
-    if (!creds.accountId) return { ok: false, permissions: [], reason: "refused", error: "Account ID is required." };
+    const accountId = cloudflareAccountId(creds.accountId);
+    if (!accountId) return { ok: false, permissions: [], reason: "refused", error: "Account ID is required." };
     const headers = { authorization: `Bearer ${creds.secret}` };
     try {
-      await getJson<CfList<unknown>>(`${API}/accounts/${creds.accountId}/workers/scripts`, headers);
+      await getJson<CfList<unknown>>(`${API}/accounts/${encodeURIComponent(accountId)}/workers/scripts`, headers);
       return { ok: true, permissions: ["workers:read"] };
     } catch (e) {
       return verifyFailure("Cloudflare", e, (status) => (status === 403 || status === 401 ? "Token lacks Workers Scripts Read on this account." : undefined));
@@ -38,8 +49,11 @@ export const cloudflareAccountConnector: Connector<"cloudflare-account"> = {
   },
 
   async collect(creds: Credentials, now = new Date()): Promise<CollectResult<"cloudflare-account">> {
+    const accountId = cloudflareAccountId(creds.accountId);
+    if (!accountId) return { facts: { collectedAt: now.toISOString() }, errors: [{ endpoint: "credentials", status: 400, message: "Account ID is required." }], endpoints: ["credentials"] };
     const headers = { authorization: `Bearer ${creds.secret}` };
-    const acct = creds.accountId!;
+    // Encoded, so that whatever was entered as the ID stays one part of each path.
+    const acct = encodeURIComponent(accountId);
     const errors: CollectResult<"cloudflare-account">["errors"] = [];
     const endpoints: string[] = [];
     const budget = retryBudget();
